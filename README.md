@@ -59,7 +59,7 @@ Each build is also published under the repository's **Releases** as `MF-Pulse-In
 
 - **Capacitor 6 is pinned on purpose.** Capacitor 7 and 8 need JDK 21, and this project builds with Java 17 (Temurin).
 - **`android/` is generated in CI** by `npx cap add android` when it is not committed. `scripts/patch-android.mjs` then applies the settings above; it is safe to run repeatedly.
-- **Signing.** `android-assets/debug.keystore` is a debug-only key (password `android`) so that every CI build is signed the same way and updates install in place. Keep the repository private. Delete that file if you would rather have a fresh key on each build.
+- **Signing.** `android-assets/debug.keystore` is a debug-only key (password `android`). The patch script points debug builds at it, so every CI build is signed the same way and updates install in place. Keep the repository private. Delete that file if you would rather have a fresh key on each build.
 - **Lockfile.** The workflow runs `npm ci` once `package-lock.json` exists, and `npm install` until then. To pin exact versions, run `npm install` locally and commit `package-lock.json`.
 
 ## Monthly holdings files

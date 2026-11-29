@@ -8,7 +8,8 @@
  *  2. Resources: launcher icons (legacy, round and adaptive), dark icon background, network_security_config.xml
  *  3. Splash: every splash.png in the res/drawable folders replaced with the plain #090D16 splash
  *  4. Theme: #090D16 status bar, navigation bar and Android 12+ splash background from the very first frame
- *  5. Version: versionCode / versionName from the GitHub Actions run number, so each build installs as an update
+ *  5. Signing: debug builds use android-assets/debug.keystore, so each new APK installs over the previous one
+ *  6. Version: versionCode / versionName from the GitHub Actions run number, so each build installs as an update
  */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -107,8 +108,38 @@ if (existsSync(stylesPath)) {
   }
 }
 
-/* 5. Version from the CI run number */
+/* 5. Debug signing with the project's fixed key (skipped by Gradle if the keystore file is missing) */
 const gradlePath = join(appDir, 'build.gradle');
+if (existsSync(gradlePath)) {
+  const gradle = readFileSync(gradlePath, 'utf8');
+  if (!gradle.includes('android-assets/debug.keystore')) {
+    const signing = [
+      'android {',
+      '    signingConfigs {',
+      '        debug {',
+      '            // Fixed debug key from android-assets/ so every build installs over the previous one',
+      "            def fixedKey = rootProject.file('../android-assets/debug.keystore')",
+      '            if (fixedKey.exists()) {',
+      '                storeFile fixedKey',
+      "                storePassword 'android'",
+      "                keyAlias 'androiddebugkey'",
+      "                keyPassword 'android'",
+      '            }',
+      '        }',
+      '    }',
+      ''
+    ].join('\n');
+    const next = gradle.replace(/^android\s*\{[ \t]*\r?\n/m, signing);
+    if (next !== gradle) {
+      writeFileSync(gradlePath, next);
+      log('debug builds signed with android-assets/debug.keystore');
+    } else {
+      log('android { block not found in app/build.gradle – Gradle will use its default debug key');
+    }
+  }
+}
+
+/* 6. Version from the CI run number */
 const run = Number.parseInt(process.env.GITHUB_RUN_NUMBER || '', 10);
 if (Number.isFinite(run) && run > 0 && existsSync(gradlePath)) {
   const gradle = readFileSync(gradlePath, 'utf8');
