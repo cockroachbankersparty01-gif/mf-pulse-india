@@ -1,0 +1,85 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # lets the last step publish each APK as a GitHub release
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install dependencies and build the web app
+        run: |
+          # npm ci needs package-lock.json; until one is committed, fall back to npm install.
+          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+          npm run build
+
+      - name: Add the Android platform (first build only)
+        run: |
+          if [ ! -d android ]; then npx cap add android; fi
+
+      - name: Sync web assets and plugins into Android
+        run: npx cap sync android
+
+      - name: Apply MF Pulse India Android settings
+        run: node scripts/patch-android.mjs
+
+      - name: Use the project's fixed debug signing key
+        run: |
+          # The same key on every build lets each new APK install over the old one and keep your data.
+          KEY_DIR="${ANDROID_USER_HOME:-$HOME/.android}"
+          mkdir -p "$KEY_DIR"
+          cp android-assets/debug.keystore "$KEY_DIR/debug.keystore"
+          if ! keytool -list -keystore "$KEY_DIR/debug.keystore" -storepass android -alias androiddebugkey > /dev/null 2>&1; then
+            echo "Bundled debug key could not be read; Gradle will create a new one for this build."
+            rm -f "$KEY_DIR/debug.keystore"
+          fi
+
+      - name: Build the debug APK with Gradle
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MF-Pulse-India-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Publish the APK as a release (direct download link)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk MF-Pulse-India.apk
+          gh release create "build-${{ github.run_number }}" MF-Pulse-India.apk \
+            --target "${{ github.sha }}" \
+            --title "MF Pulse India – build ${{ github.run_number }}" \
+            --notes "Debug APK built from ${{ github.sha }}. Install it over the previous build to keep your data." \
+            --latest
