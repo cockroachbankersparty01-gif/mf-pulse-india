@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, ReactNode } from 'react';
 import {
   ResponsiveContainer, ComposedChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, PieChart, Pie, Cell, BarChart, Bar,
   RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar
 } from 'recharts';
 import {
-  Activity, ArrowDownRight, ArrowUpRight, ChartLine, ChevronLeft, ChevronRight, CircleCheck, Clock, Database, ExternalLink, FileUp,
-  Filter, Gauge, GitCompare, Globe, House, IndianRupee, Landmark, Layers, Newspaper, Plus, Radar as RadarIcon, RefreshCw, Search,
-  ShieldCheck, SlidersHorizontal, Sparkles, Target, Trash2, TrendingDown, TrendingUp, TriangleAlert, Wallet, Wifi, WifiOff, X, Zap
+  Activity, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Building2, Car, ChartLine, ChevronLeft, ChevronRight, CircleCheck, Clock,
+  Database, ExternalLink, FileUp, Filter, Gauge, GitCompare, Globe, GraduationCap, House, IndianRupee, Landmark, Layers, LoaderCircle, Moon,
+  Newspaper, Plus, Radar as RadarIcon, ReceiptIndianRupee, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Sunset, Target,
+  Trash2, TrendingDown, TrendingUp, TriangleAlert, Umbrella, Wallet, X, Zap
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import type { PluginListenerHandle } from '@capacitor/core';
@@ -17,17 +18,25 @@ import {
   SAMPLE_FUNDS, POLICIES, HEADLINES, MARKET, HIST_BASE, SAMPLE_NAV_DATE, BENCHMARK_CODE
 } from './sampleData';
 import type { Category, FundSeed, HoldingRow, Metrics, Technicals, Trend, PolicyDef } from './sampleData';
+import {
+  BUCKET_FROM_CODE, classifyScheme, clamp, computeLive, dayNum, debtDuration, isLiquidLike, isNum, isoOf, kindFor, maxDD, mean, normalizeAmc, shortName,
+  sma, toDaily, unpackMetrics, unpackTech
+} from './engine';
+import type { NavPoint, UniverseFile } from './engine';
 
 /* =============================== types =============================== */
-type NavPoint = [number, number];
 type Plan = 'Direct' | 'Regular';
 type RiskProfile = 'Conservative' | 'Moderate' | 'Aggressive';
 type TabId = 'home' | 'screener' | 'radar' | 'data';
 type Entry = 'Good to Deploy' | 'Stagger via STP/SIP';
+type Theme = 'dark' | 'light';
+type GoalId = 'wealth' | 'home' | 'education' | 'retirement' | 'car' | 'emergency' | 'tax' | 'swp' | 'parking';
 interface Profile {
-  goal: string; target: number; horizon: number; sip: number; lumpsum: number; existing: string[];
-  risk: RiskProfile; maxEr: number; amcs: string[]; policies: string[]; done: boolean;
+  goal: GoalId; target: number; horizon: number; sip: number; lumpsum: number; existing: string[];
+  risk: RiskProfile; maxEr: number; maxDD: number; amcs: string[]; policies: string[]; done: boolean;
 }
+/** One basket position: which category it draws from and, for goal-specific baskets, which sub-type qualifies. */
+interface Slot { key: string; label: string; category: Category; weight: number; pool?: RegExp }
 interface NavCacheEntry { h: string; syncedAt: string }
 type NavCache = Record<string, NavCacheEntry>;
 interface Upload { rows: HoldingRow[]; month: string; fileName: string; importedAt: string }
@@ -40,16 +49,17 @@ interface Contribution { sector: string; weight: number; score: number; c: numbe
 interface Common { stock: string; a: number; b: number }
 interface Scored {
   fund: Fund; parts: { fundamentals: number; policy: number; technical: number; overlap: number }; total: number; impact: number;
-  contrib: Contribution[]; overlap: { pct: number; with: Fund | null; common: Common[] }; entry: Entry; limited: boolean;
+  contrib: Contribution[]; overlap: { pct: number; with: Fund | null; common: Common[] }; entry: Entry; limited: boolean; estimated: boolean;
 }
-interface Pick extends Scored { category: Category; weight: number; sip: number; lump: number; reasons: string[]; runnerUp: Scored | null; cagr: number }
+interface Pick extends Scored { slot: Slot; category: Category; weight: number; sip: number; lump: number; reasons: string[]; runnerUp: Scored | null; cagr: number }
+interface Impute { impact: number; overlap: number }
 type Overlay = { type: 'wizard' } | { type: 'fund'; code: string } | { type: 'compare' } | { type: 'addFund' };
 interface SyncState { state: 'idle' | 'syncing' | 'live' | 'partial' | 'offline'; done: number; total: number; lastSync: string | null; message: string }
 interface ParsedGroup { key: string; code: string | null; schemeName: string; month: string; rows: HoldingRow[] }
 interface ParsedFile { groups: ParsedGroup[]; warnings: string[]; context: string }
 
 /* =============================== constants =============================== */
-const CATEGORIES: Category[] = ['Large Cap', 'Flexi Cap', 'Mid Cap', 'Small Cap', 'Hybrid', 'Debt'];
+const CATEGORIES: Category[] = ['Large Cap', 'Flexi Cap', 'Mid Cap', 'Small Cap', 'Hybrid', 'Debt', 'Other'];
 const SECTORS = ['Banking', 'IT', 'Pharma', 'Infra', 'Auto', 'FMCG', 'Energy', 'Metals'];
 const RISK_PROFILES: RiskProfile[] = ['Conservative', 'Moderate', 'Aggressive'];
 const TEMPLATES: Record<RiskProfile, Partial<Record<Category, number>>> = {
@@ -57,25 +67,61 @@ const TEMPLATES: Record<RiskProfile, Partial<Record<Category, number>>> = {
   Moderate: { 'Large Cap': 25, 'Flexi Cap': 30, 'Mid Cap': 15, Hybrid: 20, Debt: 10 },
   Aggressive: { 'Flexi Cap': 30, 'Large Cap': 20, 'Mid Cap': 25, 'Small Cap': 25 }
 };
-const PLANNING_RETURN: Record<Category, number> = { 'Large Cap': 0.11, 'Flexi Cap': 0.12, 'Mid Cap': 0.13, 'Small Cap': 0.14, Hybrid: 0.095, Debt: 0.07 };
-const REG_GAP: Record<Category, number> = { 'Large Cap': 0.7, 'Flexi Cap': 0.7, 'Mid Cap': 0.75, 'Small Cap': 0.8, Hybrid: 0.7, Debt: 0.35 };
-const CAT_COLOR: Record<Category, string> = { 'Large Cap': '#257de0', 'Flexi Cap': '#f47230', 'Mid Cap': '#00b894', 'Small Cap': '#f2a600', Hybrid: '#ee7fac', Debt: '#008a17' };
-const SERIES = ['#257de0', '#f47230', '#00b894'];
-const POS = '#059669';
-const NEG = '#dc2626';
+const PLANNING_RETURN: Record<Category, number> = { 'Large Cap': 0.11, 'Flexi Cap': 0.12, 'Mid Cap': 0.13, 'Small Cap': 0.14, Hybrid: 0.095, Debt: 0.07, Other: 0.12 };
+const REG_GAP: Record<Category, number> = { 'Large Cap': 0.7, 'Flexi Cap': 0.7, 'Mid Cap': 0.75, 'Small Cap': 0.8, Hybrid: 0.7, Debt: 0.35, Other: 0.75 };
+const CAT_COLOR: Record<Category, string> = { 'Large Cap': '#3B82F6', 'Flexi Cap': '#F97316', 'Mid Cap': '#14B8A6', 'Small Cap': '#EAB308', Hybrid: '#EC4899', Debt: '#8B5CF6', Other: '#64748B' };
+const POS = '#10B981';
+const NEG = '#EF4444';
 const DARK = '#090D16';
-const RF = 0.068;
+/** Chart colours that read well on each theme's card background. */
+interface ChartTheme { grid: string; tick: string; card: string; series: string[]; gauge: [string, string, string] }
+const CHART: Record<Theme, ChartTheme> = {
+  dark: { grid: '#1E293B', tick: '#94A3B8', card: '#0E1626', series: ['#60A5FA', '#FB923C', '#34D399'], gauge: ['#065F46', '#1E293B', '#7F1D1D'] },
+  light: { grid: '#E2E8F0', tick: '#64748B', card: '#FFFFFF', series: ['#2563EB', '#EA580C', '#059669'], gauge: ['#A7F3D0', '#E2E8F0', '#FECACA'] }
+};
+const ChartCtx = createContext<ChartTheme>(CHART.dark);
 const OPPOSITE: Record<string, string> = { rbi_rate_cut: 'rbi_rate_hike', rbi_rate_hike: 'rbi_rate_cut', fed_rate_cut: 'fed_rate_hike', fed_rate_hike: 'fed_rate_cut' };
-const GOALS = [
-  { id: 'wealth', label: 'Wealth creation', icon: TrendingUp },
-  { id: 'retirement', label: 'Retirement', icon: Wallet },
-  { id: 'education', label: "Child's education", icon: Target },
-  { id: 'home', label: 'Home purchase', icon: House },
-  { id: 'emergency', label: 'Short-term / emergency', icon: ShieldCheck }
+const GOALS: Array<{ id: GoalId; label: string; sub: string; icon: typeof House; horizon: number; risk?: RiskProfile }> = [
+  { id: 'wealth', label: 'Wealth Creation', sub: 'Long-term compounding', icon: TrendingUp, horizon: 10 },
+  { id: 'home', label: 'Home Down Payment', sub: 'Planned property milestone', icon: House, horizon: 5 },
+  { id: 'education', label: "Child's Education", sub: 'Higher studies corpus', icon: GraduationCap, horizon: 12 },
+  { id: 'retirement', label: 'Retirement Corpus', sub: 'Financial independence', icon: Sunset, horizon: 20 },
+  { id: 'car', label: 'Buy a Car / Travel', sub: 'Lifestyle purchase', icon: Car, horizon: 3 },
+  { id: 'emergency', label: 'Emergency Fund', sub: 'Instant liquidity & safety', icon: Umbrella, horizon: 1, risk: 'Conservative' },
+  { id: 'tax', label: 'Tax Saving (ELSS)', sub: 'Section 80C + growth', icon: ReceiptIndianRupee, horizon: 3 },
+  { id: 'swp', label: 'Regular Income (SWP)', sub: 'Steady monthly cashflow', icon: Wallet, horizon: 5, risk: 'Conservative' },
+  { id: 'parking', label: 'Short-Term Parking', sub: 'Safe parking (<2 yrs)', icon: Clock, horizon: 1, risk: 'Conservative' }
 ];
+/** Goals with their own basket recipe; the others use the risk-profile templates. */
+const GOAL_SLOTS: Partial<Record<GoalId, { slots: Slot[]; note: string }>> = {
+  emergency: {
+    slots: [{ key: 'liquid', label: 'Liquid / Money Market', category: 'Debt', weight: 100, pool: /liquid|money market|overnight/i }],
+    note: 'Emergency money stays in liquid and money-market funds: quick redemption and very small NAV swings.'
+  },
+  parking: {
+    slots: [
+      { key: 'liquid', label: 'Liquid / Ultra-short', category: 'Debt', weight: 60, pool: /liquid|money market|ultra short|low duration/i },
+      { key: 'arbitrage', label: 'Arbitrage', category: 'Hybrid', weight: 40, pool: /arbitrage/i }
+    ],
+    note: 'Short-term parking: liquid and money-market funds for access, arbitrage funds for low-risk equity-style taxation.'
+  },
+  tax: {
+    slots: [{ key: 'elss', label: 'ELSS (tax saver)', category: 'Flexi Cap', weight: 100, pool: /elss|tax ?saver|tax saving/i }],
+    note: 'ELSS units are locked in for 3 years from each instalment. Check that your tax regime allows the deduction.'
+  },
+  swp: {
+    slots: [
+      { key: 'hybrid', label: 'Balanced Advantage', category: 'Hybrid', weight: 40, pool: /balanced advantage|dynamic asset|multi asset|equity savings|conservative hybrid/i },
+      { key: 'bonds', label: 'Corporate Bond / PSU Debt', category: 'Debt', weight: 40, pool: /corporate bond|banking (and|&) psu|(?<!ultra )short (duration|term)|gilt/i },
+      { key: 'large', label: 'Large Cap', category: 'Large Cap', weight: 20 }
+    ],
+    note: 'Built for withdrawals: keep the monthly SWP at or below the basket’s long-run return so the corpus lasts.'
+  }
+};
+const DD_LIMITS = [{ v: 10, label: '10%', sub: 'Capital first' }, { v: 20, label: '20%', sub: 'Mild dips' }, { v: 30, label: '30%', sub: 'Equity-like' }, { v: 40, label: '40%', sub: 'High tolerance' }, { v: 0, label: 'No limit', sub: 'Returns first' }];
 const DEFAULT_PROFILE: Profile = {
   goal: 'wealth', target: 10000000, horizon: 10, sip: 25000, lumpsum: 200000, existing: [BENCHMARK_CODE],
-  risk: 'Moderate', maxEr: 2.0, amcs: [], policies: ['rbi_rate_hike', 'fed_rate_hike'], done: false
+  risk: 'Moderate', maxEr: 2.0, maxDD: 0, amcs: [], policies: ['rbi_rate_hike', 'fed_rate_hike'], done: false
 };
 const MFAPI = 'https://api.mfapi.in';
 const STALE_MS = 6 * 3600 * 1000;
@@ -84,7 +130,9 @@ const TABS: Array<{ id: TabId; label: string; icon: typeof House }> = [
   { id: 'home', label: 'Advisor', icon: Sparkles }, { id: 'screener', label: 'Screener', icon: Filter },
   { id: 'radar', label: 'Policy Radar', icon: RadarIcon }, { id: 'data', label: 'Holdings', icon: Layers }
 ];
-const KEY = { profile: 'mfpulse.v2.profile', cache: 'mfpulse.v2.navcache', custom: 'mfpulse.v2.custom', uploads: 'mfpulse.v2.uploads', ui: 'mfpulse.v2.ui', sync: 'mfpulse.v2.lastsync' };
+const KEY = { profile: 'mfpulse.v2.profile', cache: 'mfpulse.v2.navcache', custom: 'mfpulse.v2.custom', uploads: 'mfpulse.v2.uploads', ui: 'mfpulse.v2.ui', sync: 'mfpulse.v2.lastsync', theme: 'mfpulse.v2.theme' };
+/** Live NAV histories kept on the phone for funds outside the built-in set (oldest dropped first). */
+const MAX_EXTRA_HISTORIES = 60;
 
 /* =============================== utilities =============================== */
 const store = {
@@ -92,11 +140,7 @@ const store = {
   set(key: string, value: unknown): boolean { try { window.localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; } },
   del(key: string): void { try { window.localStorage.removeItem(key); } catch { /* storage unavailable */ } }
 };
-const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
-const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 const lin = (v: number | null | undefined, a: number, b: number): number | null => (isNum(v) ? clamp((v - a) / (b - a), 0, 1) : null);
-const mean = (a: number[]) => a.reduce((s, x) => s + x, 0) / a.length;
-const sdev = (a: number[]) => { const m = mean(a); return Math.sqrt(a.reduce((s, x) => s + (x - m) * (x - m), 0) / Math.max(1, a.length - 1)); };
 const inr = (x: number | null | undefined) => (isNum(x) ? '₹' + Math.round(x).toLocaleString('en-IN') : '—');
 const inrShort = (x: number | null | undefined) => {
   if (!isNum(x)) return '—';
@@ -113,11 +157,9 @@ const pct = (x: number | null | undefined, d = 1, sign = false) => {
 };
 const num = (x: number | null | undefined, d = 2) => (isNum(x) ? x.toFixed(d) : '—');
 /** +1.2 / -0.4 / 0.0 – never "-0.0" for values that round to zero. */
-const signTone = (x: number, d = 1) => (Number(x.toFixed(d)) === 0 ? 'text-slate-500' : x > 0 ? 'text-emerald-700' : 'text-red-700');
+const signTone = (x: number, d = 1) => (Number(x.toFixed(d)) === 0 ? 'text-muted' : x > 0 ? 'text-pos' : 'text-neg');
 const signed = (x: number, d = 1) => { const r = Number(x.toFixed(d)); return r === 0 ? (0).toFixed(d) : (r > 0 ? '+' : '') + r.toFixed(d); };
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const dayNum = (iso: string) => Math.floor(Date.parse(iso.slice(0, 10) + 'T00:00:00Z') / 864e5);
-const isoOf = (d: number) => new Date(d * 864e5).toISOString().slice(0, 10);
 const todayDay = () => Math.floor(Date.now() / 864e5);
 const fmtDate = (iso: string | null | undefined) => { if (!iso) return '—'; const d = new Date(iso.slice(0, 10) + 'T00:00:00Z'); return isNaN(d.getTime()) ? iso : `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`; };
 const fmtShort = (iso: string) => { const d = new Date(String(iso).slice(0, 10) + 'T00:00:00Z'); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${String(d.getUTCFullYear()).slice(2)}`; };
@@ -143,15 +185,6 @@ function readFileText(file: File): Promise<string> {
 }
 const isNative = () => Capacitor.isNativePlatform();
 
-function categoryOf(raw: string): Category {
-  const s = raw.toLowerCase();
-  if (/liquid|debt|bond|gilt|money market|overnight|duration|credit risk|banking and psu|floater|corporate/.test(s)) return 'Debt';
-  if (/hybrid|balanced|advantage|equity savings|arbitrage|multi asset|dynamic asset/.test(s)) return 'Hybrid';
-  if (/small/.test(s)) return 'Small Cap';
-  if (/mid/.test(s) && !/large (&|and) mid/.test(s)) return 'Mid Cap';
-  if (/large|bluechip|index|nifty 50|sensex|top 100/.test(s)) return 'Large Cap';
-  return 'Flexi Cap';
-}
 function sectorOf(raw: string): string {
   const s = raw.toLowerCase().trim();
   if (!s) return 'Other';
@@ -169,7 +202,6 @@ function sectorOf(raw: string): string {
 }
 
 /* =============================== NAV history maths =============================== */
-interface Series { t: number[]; v: number[] }
 function decodeSample(h: string): NavPoint[] {
   const base = dayNum(HIST_BASE);
   return h.split(' ').filter(Boolean).map(tok => { const [o, v] = tok.split(':'); return [base + Number(o), Number(v)] as NavPoint; });
@@ -178,103 +210,6 @@ function decodeCache(h: string): NavPoint[] {
   return h.split(' ').filter(Boolean).map(tok => { const [d, v] = tok.split(':'); return [Number(d), Number(v)] as NavPoint; }).filter(p => isNum(p[0]) && isNum(p[1]) && p[1] > 0);
 }
 const encodeCache = (pts: NavPoint[]) => pts.map(([d, v]) => `${d}:${+v.toFixed(4)}`).join(' ');
-function toDaily(hist: NavPoint[]): Series {
-  // business-day series; gaps between published NAVs (weekly sample data, holidays) are log-linearly interpolated
-  const t: number[] = [], v: number[] = [];
-  if (hist.length < 2) return { t, v };
-  let j = 0;
-  for (let day = hist[0][0]; day <= hist[hist.length - 1][0]; day++) {
-    const wd = new Date(day * 864e5).getUTCDay();
-    if (wd === 0 || wd === 6) continue;
-    while (j < hist.length - 2 && hist[j + 1][0] <= day) j++;
-    const a = hist[j], b = hist[Math.min(j + 1, hist.length - 1)];
-    const val = day <= a[0] ? a[1] : day >= b[0] ? b[1] : Math.exp(Math.log(a[1]) + (Math.log(b[1]) - Math.log(a[1])) * (day - a[0]) / (b[0] - a[0]));
-    t.push(day); v.push(val);
-  }
-  return { t, v };
-}
-function idxAtOrBefore(s: Series, day: number): number {
-  let lo = 0, hi = s.t.length - 1;
-  if (hi < 0 || day < s.t[0]) return -1;
-  if (day >= s.t[hi]) return hi;
-  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (s.t[m] <= day) lo = m; else hi = m - 1; }
-  return lo;
-}
-function sma(arr: number[], n: number): Array<number | null> {
-  const out: Array<number | null> = new Array(arr.length).fill(null);
-  let s = 0;
-  for (let i = 0; i < arr.length; i++) { s += arr[i]; if (i >= n) s -= arr[i - n]; if (i >= n - 1) out[i] = s / n; }
-  return out;
-}
-function rsiSeries(vals: number[], n = 14): Array<number | null> {
-  const out: Array<number | null> = new Array(vals.length).fill(null);
-  if (vals.length <= n) return out;
-  let g = 0, l = 0;
-  for (let i = 1; i <= n; i++) { const d = vals[i] - vals[i - 1]; if (d > 0) g += d; else l -= d; }
-  g /= n; l /= n; out[n] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
-  for (let i = n + 1; i < vals.length; i++) {
-    const d = vals[i] - vals[i - 1];
-    g = (g * (n - 1) + Math.max(d, 0)) / n; l = (l * (n - 1) + Math.max(-d, 0)) / n;
-    out[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
-  }
-  return out;
-}
-function monthEndMap(s: Series): Map<string, number> {
-  const m = new Map<string, number>();
-  for (let i = 0; i < s.t.length; i++) m.set(isoOf(s.t[i]).slice(0, 7), s.v[i]);
-  return m;
-}
-function maxDD(vals: number[]): number { let pk = -Infinity, dd = 0; for (const x of vals) { pk = Math.max(pk, x); dd = Math.min(dd, x / pk - 1); } return dd; }
-function computeLive(hist: NavPoint[], bench: Series | null, isDebt: boolean, isLiquid: boolean): { m: Metrics; t: Technicals } {
-  const s = toDaily(hist);
-  const m: Metrics = { cagr1: null, cagr3: null, cagr5: null, roll1: null, alpha: null, beta: null, sharpe: null, sortino: null, sd: null, mdd: null };
-  const t: Technicals = { dma50: null, dma200: null, rsi: null, trend: 'Neutral', mdd1y: null };
-  if (s.v.length < 30) return { m, t };
-  const last = s.t.length - 1, end = s.t[last];
-  for (const [k, y] of [['cagr1', 1], ['cagr3', 3], ['cagr5', 5]] as Array<[keyof Metrics, number]>) {
-    const i0 = idxAtOrBefore(s, end - Math.round(y * 365.25));
-    if (i0 >= 0 && end - s.t[i0] >= y * 365.25 - 10) m[k] = Math.pow(s.v[last] / s.v[i0], 1 / y) - 1;
-  }
-  const me = monthEndMap(s), keys = [...me.keys()];
-  const rolls: number[] = [];
-  for (let i = Math.max(12, keys.length - 36); i < keys.length; i++) rolls.push((me.get(keys[i]) as number) / (me.get(keys[i - 12]) as number) - 1);
-  if (rolls.length >= 6) m.roll1 = mean(rolls);
-  const wk = keys.slice(-37);
-  if (wk.length >= 13) {
-    const rF: number[] = [], rB: number[] = [];
-    const bm = bench ? monthEndMap(bench) : null;
-    for (let i = 1; i < wk.length; i++) {
-      rF.push((me.get(wk[i]) as number) / (me.get(wk[i - 1]) as number) - 1);
-      if (bm) { const a = bm.get(wk[i]), b = bm.get(wk[i - 1]); rB.push(isNum(a) && isNum(b) ? a / b - 1 : NaN); }
-    }
-    const rfm = Math.pow(1 + RF, 1 / 12) - 1, ex = rF.map(x => x - rfm);
-    const vol = sdev(rF) * Math.sqrt(12), down = Math.sqrt(mean(ex.map(x => Math.min(0, x) ** 2))) * Math.sqrt(12);
-    m.sd = vol;
-    if (!isLiquid) { m.sharpe = vol > 0 ? (mean(ex) * 12) / vol : null; m.sortino = down > 0 ? (mean(ex) * 12) / down : null; }
-    if (!isDebt && rB.length === rF.length && rB.every(isNum)) {
-      const mF = mean(rF), mB = mean(rB);
-      const cov = rF.reduce((acc, x, i) => acc + (x - mF) * (rB[i] - mB), 0) / (rF.length - 1);
-      const vb = sdev(rB) ** 2;
-      if (vb > 0) { m.beta = cov / vb; m.alpha = 12 * (mean(ex) - m.beta * mean(rB.map(x => x - rfm))); }
-    }
-  }
-  const i3 = Math.max(0, idxAtOrBefore(s, end - 1096));
-  m.mdd = maxDD(s.v.slice(i3));
-  const i1 = Math.max(0, idxAtOrBefore(s, end - 365));
-  t.mdd1y = maxDD(s.v.slice(i1));
-  const d50 = sma(s.v, 50), d200 = sma(s.v, 200);
-  t.dma50 = d50[last]; t.dma200 = d200[last];
-  let k = hist.length - 1;
-  while (k > 0 && hist[k][0] - hist[k - 1][0] <= 4) k--;
-  const actual = hist.slice(k).map(p => p[1]);
-  const r = rsiSeries(actual.length > 20 ? actual : s.v.slice(-120));
-  t.rsi = isLiquid ? null : r[r.length - 1];
-  const nav = s.v[last];
-  if (isNum(t.dma200) && isNum(t.dma50) && nav > t.dma200 && t.dma50 > t.dma200 && (t.rsi ?? 50) >= 50) t.trend = 'Bullish';
-  else if (isNum(t.dma200) && isNum(t.dma50) && nav < t.dma200 && t.dma50 < t.dma200) t.trend = 'Bearish';
-  return { m, t };
-}
-
 /* =============================== fund assembly =============================== */
 function holdingsFromUpload(u: Upload): { top: HoldingRow[]; sectors: Record<string, number> } {
   const equity = u.rows.filter(r => r.sector !== 'Cash' && r.sector !== 'Debt');
@@ -293,7 +228,7 @@ function assembleFunds(seeds: FundSeed[], cache: NavCache, uploads: Uploads): Fu
   const bench = benchSeed ? toDaily(histOf(benchSeed).h) : null;
   return seeds.map(seed => {
     const { h, src } = histOf(seed);
-    const isDebt = seed.category === 'Debt', isLiquid = isDebt && /liquid|overnight|money market/i.test(seed.sub + ' ' + seed.name);
+    const isDebt = seed.category === 'Debt', isLiquid = isDebt && isLiquidLike(seed.sub + ' ' + seed.name);
     const { m, t } = computeLive(h, bench && bench.t.length ? bench : null, isDebt, isLiquid);
     const base = seed.metrics;
     const pick = <K extends keyof Metrics>(k: K): number | null => (src === 'live' && isNum(m[k]) ? (m[k] as number) : base && isNum(base[k]) ? (base[k] as number) : (m[k] as number | null));
@@ -305,7 +240,7 @@ function assembleFunds(seeds: FundSeed[], cache: NavCache, uploads: Uploads): Fu
     if (up && up.rows.length) { const x = holdingsFromUpload(up); holdings = x.top; sectors = x.sectors; holdingsSource = 'upload'; }
     const lastP = h.length ? h[h.length - 1] : null, prevP = h.length > 1 ? h[h.length - 2] : null;
     return {
-      ...seed, holdings, sectors, hist: h, histSource: src, nav: lastP ? lastP[1] : null, navDate: lastP ? isoOf(lastP[0]) : null,
+      ...seed, holdings, sectors, hist: h, histSource: src, nav: lastP ? lastP[1] : seed.snapNav ?? null, navDate: lastP ? isoOf(lastP[0]) : seed.snapDate || null,
       dayChange: lastP && prevP && lastP[0] - prevP[0] <= 4 ? lastP[1] / prevP[1] - 1 : null,
       live, liveTech, metricsSource: usedLive >= 8 ? 'live' : usedLive > 0 ? 'mixed' : 'snapshot', holdingsSource, uploadMonth: up ? up.month : null
     };
@@ -354,16 +289,39 @@ function mergePoints(oldH: string | undefined, fresh: NavPoint[]): string {
   const floor = todayDay() - HISTORY_DAYS - 60;
   return encodeCache([...map.entries()].filter(([d]) => d >= floor).sort((a, b) => a[0] - b[0]));
 }
+function blankSeed(code: string, name: string, amc: string, category: Category, sub: string, eligible: boolean, origin: FundSeed['origin']): FundSeed {
+  const short = shortName(name);
+  return {
+    code, name, short: short.length > 34 ? short.slice(0, 33) + '…' : short, amc, category, sub, riskometer: '—', benchmark: '',
+    aum: null, er: null, erReg: null, cash: 0, duration: category === 'Debt' ? debtDuration(sub) ?? 2 : null,
+    marketCap: { large: 0, mid: 0, small: 0, cash: 0, debt: category === 'Debt' ? 95 : 0, other: 0 }, sectors: {}, holdings: [],
+    metrics: null, tech: null, hist: '', custom: origin === 'added', eligible, origin
+  };
+}
 function seedFromMeta(code: string, meta: MfMeta): FundSeed {
   const name = (meta.scheme_name || `Scheme ${code}`).trim();
-  const short = name.replace(/\s*-\s*(direct|regular).*$/i, '').replace(/\s+(fund)\b.*$/i, '').trim() || name;
-  const amc = (meta.fund_house || '—').replace(/\s*mutual fund\s*$/i, '').trim();
-  const category = categoryOf(`${meta.scheme_category || ''} ${name}`);
-  return {
-    code, name, short: short.length > 34 ? short.slice(0, 33) + '…' : short, amc, category, sub: meta.scheme_category || '', riskometer: '—', benchmark: '',
-    aum: null, er: null, erReg: null, cash: 0, duration: category === 'Debt' ? 2 : null,
-    marketCap: { large: 0, mid: 0, small: 0, cash: 0, debt: category === 'Debt' ? 95 : 0, other: 0 }, sectors: {}, holdings: [], metrics: null, tech: null, hist: '', custom: true
-  };
+  const cls = classifyScheme(meta.scheme_category || '', name);
+  return blankSeed(code, name, meta.fund_house ? normalizeAmc(meta.fund_house) : '—', cls.bucket, cls.sub, cls.eligible, 'added');
+}
+/** Every AMC's Direct Growth schemes from the bundled universe.json (built in CI from AMFI + MFapi.in). */
+function seedsFromUniverse(u: UniverseFile, skip: Set<string>): FundSeed[] {
+  const out: FundSeed[] = [];
+  for (const r of u.rows) {
+    const [code, name, ai, si, b, el, nav, date, m, t] = r;
+    if (skip.has(code)) continue;
+    const fileBucket = BUCKET_FROM_CODE[b] || 'Other', sub = u.subs[si] || '';
+    // re-classify with the app's current rules (the file may come from an older build); keep the file's view if the rules can't place it
+    const cls = classifyScheme(`${kindFor(fileBucket, sub)} - ${sub}`, name);
+    const keepFile = cls.bucket === 'Other' && fileBucket !== 'Other';
+    const seed = blankSeed(code, name, u.amcs[ai] || '—', keepFile ? fileBucket : cls.bucket, sub, keepFile ? el === 1 : cls.eligible, 'universe');
+    seed.metrics = unpackMetrics(m);
+    seed.tech = unpackTech(t);
+    seed.snapNav = nav;
+    seed.snapDate = date;
+    seed.asOf = u.asOf;
+    out.push(seed);
+  }
+  return out;
 }
 
 /* =============================== holdings uploader parsing =============================== */
@@ -509,8 +467,8 @@ function fundamentalsScore(f: Fund, plan: Plan): number {
     [6, debt ? (isNum(m.sortino) ? lin(m.sortino, -0.5, 1.5) : 0.5) : lin(m.sortino, 0, 1.5)],
     [6, debt ? null : lin(m.alpha, -0.02, 0.06)],
     [5, debt ? lin(m.mdd, -0.06, -0.005) : lin(m.mdd, -0.35, -0.08)],
-    [6, debt ? lin(er, 1.0, 0.15) : lin(er, 1.8, 0.4)],
-    [4, isNum(f.aum) ? lin(Math.log10(Math.max(1, f.aum)), 3, 4.6) : null]
+    [6, isNum(er) ? (debt ? lin(er, 1.0, 0.15) : lin(er, 1.8, 0.4)) : 0.5],
+    [4, isNum(f.aum) ? lin(Math.log10(Math.max(1, f.aum)), 3, 4.6) : 0.5]
   ];
   let w = 0, s = 0;
   for (const [wt, v] of parts) if (v != null) { w += wt; s += wt * v; }
@@ -560,16 +518,26 @@ function overlap(a: Fund, b: Fund): { pct: number; common: Common[] } {
   }
   return { pct: total, common: common.sort((x, y) => Math.min(y.a, y.b) - Math.min(x.a, x.b)) };
 }
-function scoreFund(f: Fund, plan: Plan, keys: string[], existing: Fund[], lumpsum: number): Scored {
-  const fundamentals = fundamentalsScore(f, plan), technical = technicalScore(f);
-  const limited = !f.holdings.length;
-  const pol = policyImpact(f, keys);
-  const policy = 12.5 + 1.25 * pol.impact;
+/** Worst top-10 overlap with any fund the user already holds. */
+function worstOverlap(f: Fund, existing: Fund[]): Scored['overlap'] {
   let worst: Scored['overlap'] = { pct: 0, with: null, common: [] };
   for (const e of existing) { if (e.code === f.code) continue; const o = overlap(f, e); if (o.pct > worst.pct) worst = { pct: o.pct, with: e, common: o.common }; }
-  const ov = limited ? 10 : 20 * clamp(1 - worst.pct / 40, 0, 1);
+  return worst;
+}
+/**
+ * 100-point score. Funds without holdings data (most of the all-AMC list) get the policy and overlap parts of
+ * their category peers that do have holdings, so they are compared fairly instead of sitting at a flat midpoint.
+ */
+function scoreFund(f: Fund, plan: Plan, keys: string[], existing: Fund[], lumpsum: number, impute?: Impute): Scored {
+  const fundamentals = fundamentalsScore(f, plan), technical = technicalScore(f);
+  const limited = !f.holdings.length && f.category !== 'Debt';
+  const estimated = limited && !!impute;
+  const pol = limited ? { impact: impute ? impute.impact : 0, contrib: [] as Contribution[] } : policyImpact(f, keys);
+  const policy = 12.5 + 1.25 * pol.impact;
+  const worst = limited ? { pct: impute ? impute.overlap : 0, with: null, common: [] } : worstOverlap(f, existing);
+  const ov = limited && !impute ? 10 : 20 * clamp(1 - worst.pct / 40, 0, 1);
   const entry: Entry = lumpsum > 0 && f.category !== 'Debt' && isNum(f.liveTech.rsi) && f.liveTech.rsi > 70 ? 'Stagger via STP/SIP' : 'Good to Deploy';
-  return { fund: f, parts: { fundamentals, policy, technical, overlap: ov }, total: fundamentals + policy + technical + ov, impact: pol.impact, contrib: pol.contrib, overlap: worst, entry, limited };
+  return { fund: f, parts: { fundamentals, policy, technical, overlap: ov }, total: fundamentals + policy + technical + ov, impact: pol.impact, contrib: pol.contrib, overlap: worst, entry, limited, estimated };
 }
 function reasonsFor(s: Scored, plan: Plan, keys: string[], existing: Fund[]): string[] {
   const f = s.fund, { er, m } = planView(f, plan);
@@ -579,7 +547,8 @@ function reasonsFor(s: Scored, plan: Plan, keys: string[], existing: Fund[]): st
   if (isNum(m.alpha) && f.category !== 'Debt') bits.push(`alpha ${pct(m.alpha, 1, true)}`);
   if (isNum(m.mdd)) bits.push(`3Y max drawdown ${pct(m.mdd)}`);
   out.push({ w: s.parts.fundamentals / 35, t: `${s.parts.fundamentals >= 24 ? 'Strong' : 'Best available'} fundamentals in ${f.category} (${s.parts.fundamentals.toFixed(0)}/35): ${bits.join(', ') || 'limited history'}.` });
-  if (keys.length) {
+  if (s.estimated) out.push({ w: 0.7, t: `Policy and overlap estimated from ${f.category} peers – upload its monthly portfolio for an exact check.` });
+  if (keys.length && !s.limited) {
     const top = s.contrib.find(c => Math.sign(c.c) === Math.sign(s.impact));
     const label = top ? `${top.weight.toFixed(0)}% in ${top.sector}` : 'its sector mix';
     out.push({
@@ -591,7 +560,7 @@ function reasonsFor(s: Scored, plan: Plan, keys: string[], existing: Fund[]): st
   }
   out.push({ w: s.parts.technical / 20, t: f.category === 'Debt' ? 'Accrual-driven NAV, so timing matters less: deploy as planned.' : `Trend ${f.liveTech.trend.toLowerCase()} with RSI ${num(f.liveTech.rsi, 0)}: ${s.entry === 'Good to Deploy' ? 'fine to deploy now.' : 'overbought, so stagger the lumpsum via STP/SIP.'}` });
   out.push(existing.length
-    ? { w: s.parts.overlap / 20, t: s.limited ? 'No holdings data yet – upload its monthly portfolio for an overlap check.' : s.overlap.pct < 1 ? 'No top-10 overlap with your existing funds, so it adds real diversification.' : `Only ${s.overlap.pct.toFixed(1)}% top-10 overlap with ${s.overlap.with ? s.overlap.with.short : 'your funds'}.` }
+    ? { w: s.limited ? 0 : s.parts.overlap / 20, t: s.limited ? 'No holdings data yet – upload its monthly portfolio for an overlap check.' : s.overlap.pct < 1 ? 'No top-10 overlap with your existing funds, so it adds real diversification.' : `Only ${s.overlap.pct.toFixed(1)}% top-10 overlap with ${s.overlap.with ? s.overlap.with.short : 'your funds'}.` }
     : { w: 0.5, t: 'No existing funds selected – add them in the goal wizard for an overlap check.' });
   if (isNum(er)) out.push({ w: (lin(er, 1.6, 0.3) ?? 0) * 0.9, t: `Low running cost: ${num(er)}% expense ratio (${plan}${plan === 'Regular' ? ', modelled' : ''}).` });
   if (isNum(m.roll1)) out.push({ w: 0.45, t: `1-year rolling returns averaged ${pct(m.roll1)} over the last 3 years.` });
@@ -602,20 +571,54 @@ function allocate(picks: Pick[], total: number, step: number, field: 'sip' | 'lu
   for (const p of picks) { p[field] = Math.floor((total * p.weight) / step) * step; used += p[field]; }
   if (picks.length) { const big = picks.reduce((a, b) => (b.weight > a.weight ? b : a)); big[field] += total - used; }
 }
+/** The basket recipe for this goal and risk level, with the horizon and drawdown guardrails applied. */
+function goalSlots(p: Profile): { slots: Slot[]; risk: RiskProfile; notes: string[]; fixed: boolean } {
+  const special = GOAL_SLOTS[p.goal];
+  if (special) return { slots: special.slots, risk: GOALS.find(g => g.id === p.goal)?.risk ?? p.risk, notes: [special.note], fixed: true };
+  const notes: string[] = [];
+  let risk: RiskProfile = p.risk;
+  if (p.horizon < 3 && risk !== 'Conservative') { risk = 'Conservative'; notes.push('Under 3 years, the basket is built as Conservative whatever risk level you pick.'); }
+  if (p.maxDD && p.maxDD <= 10 && risk !== 'Conservative') { risk = 'Conservative'; notes.push(`Your ${p.maxDD}% drawdown limit caps the risk level at Conservative.`); }
+  else if (p.maxDD && p.maxDD <= 20 && risk === 'Aggressive') { risk = 'Moderate'; notes.push(`Your ${p.maxDD}% drawdown limit caps the risk level at Moderate.`); }
+  const slots = (Object.entries(TEMPLATES[risk]) as Array<[Category, number]>).map(([category, weight]) => ({ key: category, label: category, category, weight }));
+  return { slots, risk, notes, fixed: false };
+}
+/** A 3-year record (1 year for liquid-type debt) before a fund can be recommended. */
+const hasTrackRecord = (f: Fund) => isNum(f.live.cagr3) || (f.category === 'Debt' && isNum(f.live.cagr1));
 function buildBasket(funds: Fund[], profile: Profile, plan: Plan) {
-  const risk: RiskProfile = profile.horizon < 3 ? 'Conservative' : profile.risk;
+  const { slots, risk, notes, fixed } = goalSlots(profile);
   const owned = new Set(profile.existing);
   const existing = funds.filter(f => owned.has(f.code));
   const keys = profile.policies.filter(k => POLICIES[k]);
-  const scored = funds.map(f => scoreFund(f, plan, keys, existing, profile.lumpsum));
+  const impute: Partial<Record<Category, Impute>> = {};
+  for (const c of CATEGORIES) {
+    const peers = funds.filter(f => f.category === c && f.holdings.length);
+    if (peers.length) impute[c] = { impact: mean(peers.map(f => policyImpact(f, keys).impact)), overlap: existing.length ? mean(peers.map(f => worstOverlap(f, existing).pct)) : 0 };
+  }
+  const scored = funds.map(f => scoreFund(f, plan, keys, existing, profile.lumpsum, impute[f.category]));
   const picks: Pick[] = [];
-  const notes: string[] = [];
-  for (const [cat, w] of Object.entries(TEMPLATES[risk]) as Array<[Category, number]>) {
-    const inCat = scored.filter(s => s.fund.category === cat && !owned.has(s.fund.code));
-    const filtered = inCat.filter(s => (!profile.amcs.length || profile.amcs.includes(s.fund.amc)) && (!isNum(planView(s.fund, plan).er) || (planView(s.fund, plan).er as number) <= profile.maxEr));
-    const pool = (filtered.length ? filtered : inCat).sort((a, b) => b.total - a.total);
-    if (!filtered.length && inCat.length) notes.push(`No ${cat} fund met your AMC / expense-ratio filters, so the best overall ${cat} fund was used.`);
-    if (pool.length) picks.push({ ...pool[0], category: cat, weight: w, sip: 0, lump: 0, reasons: [], runnerUp: pool[1] || null, cagr: 0 });
+  const used = new Set<string>();
+  for (const slot of slots) {
+    const open = scored.filter(s => s.fund.category === slot.category && !owned.has(s.fund.code) && !used.has(s.fund.code));
+    const re = slot.pool;
+    const bySub = re ? open.filter(s => re.test(s.fund.sub)) : open.filter(s => s.fund.eligible !== false);
+    const inSlot = bySub.length || !re ? bySub : open.filter(s => re.test(s.fund.name));
+    const tracked = inSlot.filter(s => hasTrackRecord(s.fund));
+    const candidates = tracked.length ? tracked : inSlot;
+    const prefs = candidates.filter(s => (!profile.amcs.length || profile.amcs.includes(s.fund.amc)) && (!isNum(planView(s.fund, plan).er) || (planView(s.fund, plan).er as number) <= profile.maxEr));
+    if (!prefs.length && candidates.length) notes.push(`No ${slot.label} fund met your AMC / expense-ratio filters, so the best overall one was used.`);
+    const base = prefs.length ? prefs : candidates;
+    const within = profile.maxDD ? base.filter(s => isNum(s.fund.live.mdd) && s.fund.live.mdd >= -profile.maxDD / 100) : base;
+    let pool: Scored[];
+    if (within.length || !profile.maxDD) pool = [...within].sort((a, b) => b.total - a.total);
+    else {
+      pool = [...base].sort((a, b) => (b.fund.live.mdd ?? -1) - (a.fund.live.mdd ?? -1));
+      if (pool.length) notes.push(`No ${slot.label} fund stayed within your ${profile.maxDD}% drawdown limit over 3 years, so the one with the shallowest drawdown was used.`);
+    }
+    if (pool.length) {
+      used.add(pool[0].fund.code);
+      picks.push({ ...pool[0], slot, category: slot.category, weight: slot.weight, sip: 0, lump: 0, reasons: [], runnerUp: pool[1] || null, cagr: 0 });
+    } else notes.push(`No ${slot.label} fund is available yet.`);
   }
   const W = picks.reduce((s, p) => s + p.weight, 0) || 1;
   for (const p of picks) p.weight = p.weight / W;
@@ -628,7 +631,11 @@ function buildBasket(funds: Fund[], profile: Profile, plan: Plan) {
   }
   const blended = picks.reduce((s, p) => s + p.weight * p.cagr, 0);
   const planning = picks.reduce((s, p) => s + p.weight * PLANNING_RETURN[p.category], 0);
-  return { risk, downgraded: risk !== profile.risk, picks, scored, blended, planning, keys, existing, notes };
+  const ranked = scored.filter(s => s.fund.category !== 'Other' && hasTrackRecord(s.fund));
+  return {
+    risk, fixed, downgraded: !fixed && risk !== profile.risk, picks, scored, blended, planning, keys, existing, notes,
+    rankedCount: ranked.length, amcCount: new Set(ranked.map(s => s.fund.amc)).size
+  };
 }
 function futureValue(sip: number, lump: number, rate: number, years: number) {
   const n = Math.round(years * 12), i = Math.pow(1 + rate, 1 / 12) - 1;
@@ -645,11 +652,11 @@ function requiredSip(target: number, lump: number, rate: number, years: number) 
 /* =============================== small UI pieces =============================== */
 function Card({ title, icon: Icon, right, children, className }: { title?: string; icon?: typeof House; right?: ReactNode; children: ReactNode; className?: string }) {
   return (
-    <section className={cx('rounded-2xl border border-slate-200 bg-white shadow-sm', className)}>
+    <section className={cx('rounded-3xl border border-line bg-card shadow-sm shadow-black/5', className)}>
       {(title || right) && (
         <div className="flex flex-wrap items-center gap-2 px-4 pb-2 pt-4">
-          {Icon && <Icon size={16} className="text-slate-500" aria-hidden="true" />}
-          {title && <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">{title}</h3>}
+          {Icon && <Icon size={16} className="text-accent-text" aria-hidden="true" />}
+          {title && <h3 className="text-xs font-semibold uppercase tracking-wider text-muted">{title}</h3>}
           {right && <div className="ml-auto flex items-center gap-2">{right}</div>}
         </div>
       )}
@@ -660,8 +667,8 @@ function Card({ title, icon: Icon, right, children, className }: { title?: strin
 type Tone = 'pos' | 'neg' | 'warn' | 'info' | 'neutral' | 'dark';
 function Badge({ tone = 'neutral', icon: Icon, children }: { tone?: Tone; icon?: typeof House; children: ReactNode }) {
   const tones: Record<Tone, string> = {
-    pos: 'bg-emerald-50 text-emerald-700 ring-emerald-200', neg: 'bg-red-50 text-red-700 ring-red-200', warn: 'bg-amber-50 text-amber-800 ring-amber-200',
-    info: 'bg-blue-50 text-blue-700 ring-blue-200', neutral: 'bg-slate-100 text-slate-700 ring-slate-200', dark: 'bg-slate-900 text-white ring-slate-900'
+    pos: 'bg-pos/10 text-pos ring-pos/25', neg: 'bg-neg/10 text-neg ring-neg/25', warn: 'bg-warn/10 text-warn ring-warn/25',
+    info: 'bg-info/10 text-info ring-info/25', neutral: 'bg-card2 text-ink2 ring-line', dark: 'bg-ink text-bg ring-ink'
   };
   return <span className={cx('inline-flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ring-1 ring-inset', tones[tone])}>{Icon && <Icon size={12} aria-hidden="true" />}{children}</span>;
 }
@@ -674,53 +681,54 @@ function RiskBadge({ value }: { value: string }) {
 function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
   return (
     <button type="button" onClick={onClick} aria-pressed={active}
-      className={cx('shrink-0 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors', active ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-300 bg-white text-slate-700 active:bg-slate-100')}>{children}</button>
+      className={cx('shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors', active ? 'border-accent bg-accent text-accent-ink' : 'border-line bg-card2 text-ink2 active:bg-line')}>{children}</button>
   );
 }
 function Segmented<T extends string>({ options, value, onChange }: { options: T[]; value: T; onChange: (v: T) => void }) {
   return (
-    <div className="inline-flex rounded-xl bg-slate-100 p-1" role="group">
+    <div className="inline-flex rounded-xl border border-line bg-card2 p-1" role="group">
       {options.map(o => (
         <button key={o} type="button" aria-pressed={value === o} onClick={() => onChange(o)}
-          className={cx('rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors', value === o ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600')}>{o}</button>
+          className={cx('rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors', value === o ? 'bg-accent text-accent-ink shadow-sm' : 'text-muted')}>{o}</button>
       ))}
     </div>
   );
 }
 function Stat({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: 'pos' | 'neg' }) {
   return (
-    <div className="min-w-0 rounded-xl border border-slate-200 px-3 py-2.5">
-      <div className="truncate text-xs text-slate-500">{label}</div>
-      <div className={cx('mt-0.5 truncate text-base font-bold tabular-nums', tone === 'pos' ? 'text-emerald-700' : tone === 'neg' ? 'text-red-700' : 'text-slate-900')}>{value}</div>
-      {sub && <div className="truncate text-xs text-slate-500">{sub}</div>}
+    <div className="min-w-0 rounded-2xl border border-line bg-card2 px-3 py-2.5">
+      <div className="truncate text-xs text-muted">{label}</div>
+      <div className={cx('mt-0.5 truncate text-base font-bold tabular-nums', tone === 'pos' ? 'text-pos' : tone === 'neg' ? 'text-neg' : 'text-ink')}>{value}</div>
+      {sub && <div className="truncate text-xs text-muted">{sub}</div>}
     </div>
   );
 }
+const SCORE_SEGS = [
+  { k: 'fundamentals' as const, label: 'Fundamentals', max: 35, color: '#3B82F6' },
+  { k: 'policy' as const, label: 'Policy', max: 25, color: '#A78BFA' },
+  { k: 'technical' as const, label: 'Technicals', max: 20, color: '#10B981' },
+  { k: 'overlap' as const, label: 'Low overlap', max: 20, color: '#F59E0B' }
+];
 function ScoreBar({ parts }: { parts: Scored['parts'] }) {
-  const segs = [
-    { k: 'fundamentals' as const, label: 'Fundamentals', max: 35, color: '#1e3a8a' },
-    { k: 'policy' as const, label: 'Policy', max: 25, color: '#257de0' },
-    { k: 'technical' as const, label: 'Technicals', max: 20, color: '#00b894' },
-    { k: 'overlap' as const, label: 'Low overlap', max: 20, color: '#f2a600' }
-  ];
   return (
     <div>
-      <div className="flex h-3 w-full gap-0.5 overflow-hidden rounded-full bg-slate-100" role="img" aria-label="100-point score breakdown">
-        {segs.map(s => (
-          <div key={s.k} className="relative h-full bg-slate-200" style={{ flexGrow: s.max, flexBasis: 0 }} title={`${s.label}: ${parts[s.k].toFixed(1)} / ${s.max}`}>
+      <div className="flex h-3 w-full gap-0.5 overflow-hidden rounded-full" role="img" aria-label="100-point score breakdown">
+        {SCORE_SEGS.map(s => (
+          <div key={s.k} className="relative h-full bg-line" style={{ flexGrow: s.max, flexBasis: 0 }} title={`${s.label}: ${parts[s.k].toFixed(1)} / ${s.max}`}>
             <div className="absolute inset-y-0 left-0" style={{ width: `${(100 * parts[s.k]) / s.max}%`, background: s.color }} />
           </div>
         ))}
       </div>
-      <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs text-slate-600">
-        {segs.map(s => (
-          <span key={s.k} className="flex min-w-0 items-center gap-1.5"><span className="inline-block h-2 w-2 shrink-0 rounded-sm" style={{ background: s.color }} /><span className="truncate">{s.label}</span><b className="ml-auto tabular-nums text-slate-800">{parts[s.k].toFixed(0)}/{s.max}</b></span>
+      <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs text-ink2">
+        {SCORE_SEGS.map(s => (
+          <span key={s.k} className="flex min-w-0 items-center gap-1.5"><span className="inline-block h-2 w-2 shrink-0 rounded-sm" style={{ background: s.color }} /><span className="truncate">{s.label}</span><b className="ml-auto tabular-nums text-ink">{parts[s.k].toFixed(0)}/{s.max}</b></span>
         ))}
       </div>
     </div>
   );
 }
 function RsiGauge({ value }: { value: number | null }) {
+  const ct = useContext(ChartCtx);
   const v = isNum(value) ? clamp(value, 0, 100) : null;
   const arc = (a0: number, a1: number) => {
     const p = (a: number) => [90 + 70 * Math.cos(Math.PI * (1 - a / 100)), 86 - 70 * Math.sin(Math.PI * (1 - a / 100))];
@@ -729,16 +737,16 @@ function RsiGauge({ value }: { value: number | null }) {
   };
   const ang = v == null ? 0 : Math.PI * (1 - v / 100);
   return (
-    <div className="flex flex-col items-center">
+    <div className="flex flex-col items-center text-ink">
       <svg viewBox="0 0 180 100" className="w-44 max-w-full" role="img" aria-label={`RSI 14: ${v == null ? 'not available' : v.toFixed(0)}`}>
-        <path d={arc(0, 30)} stroke="#a7f3d0" strokeWidth="14" fill="none" />
-        <path d={arc(30, 70)} stroke="#e2e8f0" strokeWidth="14" fill="none" />
-        <path d={arc(70, 100)} stroke="#fecaca" strokeWidth="14" fill="none" />
-        {v != null && <line x1="90" y1="86" x2={(90 + 58 * Math.cos(ang)).toFixed(1)} y2={(86 - 58 * Math.sin(ang)).toFixed(1)} stroke="#0f172a" strokeWidth="3" strokeLinecap="round" />}
-        <circle cx="90" cy="86" r="5" fill="#0f172a" />
+        <path d={arc(0, 30)} stroke={ct.gauge[0]} strokeWidth="14" fill="none" />
+        <path d={arc(30, 70)} stroke={ct.gauge[1]} strokeWidth="14" fill="none" />
+        <path d={arc(70, 100)} stroke={ct.gauge[2]} strokeWidth="14" fill="none" />
+        {v != null && <line x1="90" y1="86" x2={(90 + 58 * Math.cos(ang)).toFixed(1)} y2={(86 - 58 * Math.sin(ang)).toFixed(1)} stroke="currentColor" strokeWidth="3" strokeLinecap="round" />}
+        <circle cx="90" cy="86" r="5" fill="currentColor" />
       </svg>
       <div className="-mt-1 text-2xl font-bold tabular-nums">{v == null ? '—' : v.toFixed(0)}</div>
-      <div className={cx('text-xs font-semibold', v != null && v >= 70 ? 'text-red-700' : v != null && v <= 30 ? 'text-emerald-700' : 'text-slate-500')}>RSI (14) · {v == null ? 'n/a' : v >= 70 ? 'Overbought' : v <= 30 ? 'Oversold' : 'Neutral zone'}</div>
+      <div className={cx('text-xs font-semibold', v != null && v >= 70 ? 'text-neg' : v != null && v <= 30 ? 'text-pos' : 'text-muted')}>RSI (14) · {v == null ? 'n/a' : v >= 70 ? 'Overbought' : v <= 30 ? 'Oversold' : 'Neutral zone'}</div>
     </div>
   );
 }
@@ -746,20 +754,34 @@ interface TipItem { name?: string; value?: number | string; color?: string; fill
 function ChartTip({ active, payload, label, fmt, labelFmt }: { active?: boolean; payload?: TipItem[]; label?: string | number; fmt?: (v: number) => string; labelFmt?: (l: string) => string }) {
   if (!active || !payload || !payload.length) return null;
   return (
-    <div className="rounded-lg bg-slate-900 px-3 py-2 text-xs text-white shadow-lg">
-      {label != null && label !== '' && <div className="mb-1 text-slate-300">{labelFmt ? labelFmt(String(label)) : String(label)}</div>}
+    <div className="rounded-lg border border-white/10 bg-[#0B1220] px-3 py-2 text-xs text-white shadow-lg">
+      {label != null && label !== '' && <div className="mb-1 text-gray-300">{labelFmt ? labelFmt(String(label)) : String(label)}</div>}
       {payload.filter(p => p.value != null).map((p, i) => (
         <div key={`${p.dataKey ?? ''}${i}`} className="flex items-center gap-2"><span className="inline-block h-2 w-2 rounded-sm" style={{ background: p.color || p.fill || p.stroke || (p.payload && p.payload.fill) }} />{p.name}: <b>{fmt && typeof p.value === 'number' ? fmt(p.value) : String(p.value)}</b></div>
       ))}
     </div>
   );
 }
-const Empty = ({ children }: { children: ReactNode }) => <div className="py-8 text-center text-sm text-slate-500">{children}</div>;
+const Empty = ({ children }: { children: ReactNode }) => <div className="py-8 text-center text-sm text-muted">{children}</div>;
+/** Logo tile + "MF Pulse · INDIA" wordmark, as in the app header. */
+function Brand({ size = 'md' }: { size?: 'md' | 'sm' }) {
+  return (
+    <div className="flex min-w-0 items-center gap-3">
+      <div className={cx('flex shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-300 to-emerald-500 text-[#042f24] shadow-lg shadow-emerald-500/20', size === 'md' ? 'h-11 w-11' : 'h-9 w-9')}>
+        <TrendingUp size={size === 'md' ? 22 : 18} strokeWidth={2.6} aria-hidden="true" />
+      </div>
+      <div className="flex min-w-0 items-center gap-2">
+        <span className={cx('truncate font-extrabold tracking-tight text-white', size === 'md' ? 'text-xl' : 'text-lg')}>MF Pulse</span>
+        <span className="rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2 py-px text-[10px] font-bold tracking-widest text-emerald-300">INDIA</span>
+      </div>
+    </div>
+  );
+}
 function SheetHeader({ title, onClose, back, right }: { title: string; onClose: () => void; back?: boolean; right?: ReactNode }) {
   return (
     <div className="pt-safe sticky top-0 z-10 bg-[#090D16] text-white">
       <div className="flex h-14 items-center gap-2 px-2">
-        <button type="button" onClick={onClose} className="rounded-full p-2 active:bg-white/10" aria-label={back ? 'Back' : 'Close'}>{back ? <ChevronLeft size={22} /> : <X size={22} />}</button>
+        <button type="button" onClick={onClose} className="rounded-full p-2 active:bg-card/10" aria-label={back ? 'Back' : 'Close'}>{back ? <ChevronLeft size={22} /> : <X size={22} />}</button>
         <h2 className="min-w-0 flex-1 truncate text-base font-semibold">{title}</h2>
         {right}
       </div>
@@ -771,7 +793,7 @@ function PolicyChips({ active, onToggle }: { active: string[]; onToggle: (k: str
     <div className="space-y-3">
       {(['domestic', 'global'] as const).map(g => (
         <div key={g}>
-          <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500">{g === 'domestic' ? <Landmark size={13} /> : <Globe size={13} />}{g === 'domestic' ? 'Domestic' : 'Foreign / global'}</div>
+          <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">{g === 'domestic' ? <Landmark size={13} /> : <Globe size={13} />}{g === 'domestic' ? 'Domestic' : 'Foreign / global'}</div>
           <div className="flex flex-wrap gap-1.5">{Object.entries(POLICIES).filter(([, p]) => p.group === g).map(([k, p]) => <Chip key={k} active={active.includes(k)} onClick={() => onToggle(k)}>{p.label}</Chip>)}</div>
         </div>
       ))}
@@ -784,108 +806,156 @@ function togglePolicy(list: string[], k: string): string[] {
   return a;
 }
 /* =============================== wizard =============================== */
+const STEPS = ['Purpose', 'Target & Timeline', 'Guardrails & Policy'];
+const STEP_TITLES = ['What is this money working for?', 'How much, and by when?', 'Set your guardrails'];
+function MoneyField({ label, value, onChange, step, hint }: { label: string; value: number; onChange: (v: number) => void; step: number; hint?: string }) {
+  return (
+    <label className="block text-xs font-semibold text-muted">{label}
+      <div className="relative mt-1.5">
+        <IndianRupee size={15} className="absolute left-3 top-3.5 text-faint" aria-hidden="true" />
+        <input type="number" inputMode="numeric" min={0} step={step} value={value} onChange={e => onChange(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+          className="w-full rounded-2xl border border-line bg-card2 py-3 pl-9 pr-3 text-base font-semibold tabular-nums text-ink focus:outline-none focus:ring-2 focus:ring-accent" />
+      </div>
+      <span className="mt-1 block font-normal text-faint">{hint ?? inrShort(value)}</span>
+    </label>
+  );
+}
 function Wizard({ profile, funds, step, setStep, onSave, onClose }: { profile: Profile; funds: Fund[]; step: number; setStep: (n: number) => void; onSave: (p: Profile) => void; onClose: () => void }) {
   const [draft, setDraft] = useState<Profile>(profile);
   const [q, setQ] = useState('');
+  const [amcQ, setAmcQ] = useState('');
   const set = <K extends keyof Profile>(k: K, v: Profile[K]) => setDraft(d => ({ ...d, [k]: v }));
-  const amcs = useMemo(() => [...new Set(funds.map(f => f.amc))].sort(), [funds]);
-  const steps = ['Goal', 'Investment', 'Criteria'];
-  const numberInput = (label: string, k: 'target' | 'sip' | 'lumpsum', stepBy: number) => (
-    <label className="block text-xs font-semibold text-slate-600">{label}
-      <div className="relative mt-1">
-        <IndianRupee size={15} className="absolute left-3 top-3 text-slate-400" aria-hidden="true" />
-        <input type="number" inputMode="numeric" min={0} step={stepBy} value={draft[k]} onChange={e => set(k, Math.max(0, Math.round(Number(e.target.value) || 0)))}
-          className="w-full rounded-xl border border-slate-300 py-2.5 pl-9 pr-3 text-base font-semibold tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500" />
-      </div>
-      <span className="mt-1 block font-normal text-slate-500">{inrShort(draft[k])}</span>
-    </label>
-  );
+  const amcs = useMemo(() => [...new Set(funds.map(f => f.amc).filter(a => a && a !== '—'))].sort((a, b) => a.localeCompare(b)), [funds]);
+  const goal = GOALS.find(g => g.id === draft.goal) || GOALS[0];
+  const fixed = !!GOAL_SLOTS[draft.goal];
+  const owned = draft.existing.map(c => funds.find(f => f.code === c)).filter((f): f is Fund => !!f);
+  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = q.trim().length >= 2 ? funds.filter(f => !draft.existing.includes(f.code) && words.every(w => `${f.name} ${f.short} ${f.amc}`.toLowerCase().includes(w))).slice(0, 25) : [];
+  const pickGoal = (g: typeof GOALS[number]) => setDraft(d => ({ ...d, goal: g.id, horizon: g.horizon, risk: g.risk ?? (GOALS.find(x => x.id === d.goal)?.risk ? 'Moderate' : d.risk) }));
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { scrollRef.current?.scrollTo({ top: 0 }); }, [step]);
+  const nextLabel = step < 2 ? 'Continue' : 'Build my blueprint';
   return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-slate-50">
-      <SheetHeader title="Goal & criteria" onClose={step > 0 ? () => setStep(step - 1) : onClose} back={step > 0} />
-      <div className="flex gap-2 px-4 pt-3">
-        {steps.map((s, i) => (
-          <div key={s} className="flex-1">
-            <div className={cx('h-1.5 rounded-full', i <= step ? 'bg-blue-600' : 'bg-slate-200')} />
-            <div className={cx('mt-1 text-xs font-semibold', i === step ? 'text-slate-900' : 'text-slate-400')}>{i + 1}. {s}</div>
-          </div>
-        ))}
+    <div className="fixed inset-0 z-40 flex flex-col bg-bg">
+      <div className="pt-safe border-b border-white/5 bg-[#090D16]">
+        <div className="mx-auto flex h-16 max-w-xl items-center gap-3 px-4">
+          <div className="min-w-0 flex-1"><Brand size="sm" /></div>
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-xl border border-white/10 bg-card/5 p-2 text-gray-300"><X size={18} /></button>
+        </div>
       </div>
-      <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
-        {step === 0 && <>
-          <div>
-            <div className="mb-2 text-sm font-semibold text-slate-800">What are you investing for?</div>
-            <div className="grid grid-cols-2 gap-2">
-              {GOALS.map(g => (
-                <button key={g.id} type="button" onClick={() => { set('goal', g.id); if (g.id === 'emergency') set('horizon', Math.min(draft.horizon, 2)); }}
-                  className={cx('flex items-center gap-2 rounded-xl border p-3 text-left text-sm font-semibold', draft.goal === g.id ? 'border-blue-600 bg-blue-50 text-blue-900' : 'border-slate-200 bg-white text-slate-700')}>
-                  <g.icon size={18} aria-hidden="true" />{g.label}
-                </button>
-              ))}
+      <div ref={scrollRef} className="flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-xl px-4 pb-10 pt-5">
+          <div className="flex justify-center">
+            <span className="inline-flex items-center gap-2 rounded-full border border-accent/30 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent-text"><Sparkles size={14} aria-hidden="true" />Personal Goal-Based Quantitative Engine</span>
+          </div>
+          <h1 className="mt-4 text-center text-[26px] font-extrabold leading-tight tracking-tight text-ink">{STEP_TITLES[step]}</h1>
+          <p className="mx-auto mt-2 max-w-md text-center text-sm leading-relaxed text-muted">Feed your exact goal, timeline, drawdown limit, and macro view for a tailored Indian MF blueprint.</p>
+          <div className="mt-5 grid grid-cols-3 gap-2">
+            {STEPS.map((label, i) => (
+              <button key={label} type="button" disabled={i > step} onClick={() => setStep(i)} aria-current={i === step ? 'step' : undefined}
+                className={cx('rounded-full px-2 py-2 text-xs font-semibold leading-tight transition-colors', i === step ? 'bg-accent text-accent-ink' : i < step ? 'border border-accent/40 bg-accent/10 text-accent-text' : 'border border-line bg-card2 text-muted')}>
+                {i + 1}. {label}
+              </button>
+            ))}
+          </div>
+          <section className="mt-5 rounded-3xl border border-line bg-card p-5">
+            {step === 0 && <>
+              <h2 className="text-lg font-bold leading-snug text-ink">Select the primary purpose of your investment</h2>
+              <div className="mt-4 grid grid-cols-2 gap-3">
+                {GOALS.map(g => {
+                  const sel = draft.goal === g.id;
+                  return (
+                    <button key={g.id} type="button" onClick={() => pickGoal(g)} aria-pressed={sel}
+                      className={cx('flex min-h-[148px] flex-col items-start gap-3 rounded-2xl border p-4 text-left transition-colors', sel ? 'border-accent bg-accent/10 ring-1 ring-accent' : 'border-line bg-card2 active:bg-line')}>
+                      <span className={cx('flex h-11 w-11 items-center justify-center rounded-xl', sel ? 'bg-accent text-accent-ink' : 'bg-accent/10 text-accent-text')}><g.icon size={20} aria-hidden="true" /></span>
+                      <span><span className="block text-[15px] font-bold leading-snug text-ink">{g.label}</span><span className="mt-1 block text-xs leading-snug text-muted">{g.sub}</span></span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>}
+            {step === 1 && <div className="space-y-5">
+              <div className="flex items-center gap-3 rounded-2xl border border-accent/30 bg-accent/10 p-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-ink"><goal.icon size={19} aria-hidden="true" /></span>
+                <div className="min-w-0"><div className="text-sm font-bold text-ink">{goal.label}</div><div className="text-xs text-muted">{goal.sub}</div></div>
+              </div>
+              <MoneyField label="Target amount" value={draft.target} step={100000} onChange={v => set('target', v)} />
+              <label className="block text-xs font-semibold text-muted">
+                <span className="flex justify-between">Time horizon <b className="text-ink">{draft.horizon} {draft.horizon === 1 ? 'year' : 'years'}</b></span>
+                <input type="range" min={1} max={30} value={draft.horizon} onChange={e => set('horizon', Number(e.target.value))} className="mt-3 w-full accent-emerald-500" aria-label="Time horizon in years" />
+                <span className="flex justify-between font-normal text-faint"><span>1</span><span>30</span></span>
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <MoneyField label="Monthly SIP" value={draft.sip} step={500} onChange={v => set('sip', v)} />
+                <MoneyField label="Lumpsum now" value={draft.lumpsum} step={10000} onChange={v => set('lumpsum', v)} />
+              </div>
+              <div>
+                <div className="text-sm font-semibold text-ink">Funds you already hold</div>
+                <p className="mt-0.5 text-xs text-muted">Used for the overlap check and left out of new picks. Search any AMC's scheme.</p>
+                {owned.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">{owned.map(f => (
+                  <button key={f.code} type="button" onClick={() => set('existing', draft.existing.filter(c => c !== f.code))} className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs font-semibold text-accent-text">{f.short}<X size={12} aria-hidden="true" /><span className="sr-only">Remove</span></button>
+                ))}</div>}
+                <div className="relative mt-2">
+                  <Search size={15} className="absolute left-3 top-3 text-faint" aria-hidden="true" />
+                  <input value={q} onChange={e => setQ(e.target.value)} placeholder="Type 2+ letters, e.g. parag, axis small" aria-label="Search your funds"
+                    className="w-full rounded-2xl border border-line bg-card2 py-2.5 pl-9 pr-3 text-sm text-ink placeholder:text-faint focus:outline-none focus:ring-2 focus:ring-accent" />
+                </div>
+                {matches.length > 0 && <div className="mt-2 max-h-64 divide-y divide-line2 overflow-y-auto rounded-2xl border border-line">{matches.map(f => (
+                  <button key={f.code} type="button" onClick={() => { set('existing', [...draft.existing, f.code]); setQ(''); }} className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm active:bg-card2">
+                    <span className="min-w-0 flex-1"><span className="block truncate text-ink">{f.short}</span><span className="block truncate text-xs text-muted">{f.amc} · {f.sub || f.category}</span></span><Plus size={16} className="text-accent-text" aria-hidden="true" />
+                  </button>
+                ))}</div>}
+              </div>
+            </div>}
+            {step === 2 && <div className="space-y-6">
+              <div>
+                <div className="text-sm font-semibold text-ink">Risk profile</div>
+                {fixed ? <p className="mt-2 rounded-2xl border border-line bg-card2 p-3 text-xs text-muted">{goal.label} uses its own recipe: {GOAL_SLOTS[draft.goal]?.slots.map(x => `${x.label} ${x.weight}%`).join(' · ')}.</p> : (
+                  <div className="mt-2 space-y-2">{RISK_PROFILES.map(r => (
+                    <button key={r} type="button" onClick={() => set('risk', r)} aria-pressed={draft.risk === r}
+                      className={cx('w-full rounded-2xl border p-3 text-left transition-colors', draft.risk === r ? 'border-accent bg-accent/10 ring-1 ring-accent' : 'border-line bg-card2')}>
+                      <div className="text-sm font-bold text-ink">{r}</div>
+                      <div className="text-xs text-muted">{Object.entries(TEMPLATES[r]).map(([c, w]) => `${c} ${w}%`).join(' · ')}</div>
+                    </button>
+                  ))}</div>
+                )}
+              </div>
+              <div>
+                <div className="flex items-center gap-1.5 text-sm font-semibold text-ink"><TriangleAlert size={15} className="text-warn" aria-hidden="true" />Maximum drawdown you can sit through</div>
+                <p className="mt-0.5 text-xs text-muted">Picks must have fallen less than this from a peak over the last 3 years.</p>
+                <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-5">{DD_LIMITS.map(d => (
+                  <button key={d.v} type="button" onClick={() => set('maxDD', d.v)} aria-pressed={draft.maxDD === d.v}
+                    className={cx('rounded-2xl border px-2 py-2.5 text-center transition-colors', draft.maxDD === d.v ? 'border-accent bg-accent/10 ring-1 ring-accent' : 'border-line bg-card2')}>
+                    <div className="text-sm font-bold text-ink">{d.v ? `−${d.label}` : d.label}</div><div className="text-[11px] text-muted">{d.sub}</div>
+                  </button>
+                ))}</div>
+              </div>
+              <label className="block text-sm font-semibold text-ink">
+                <span className="flex justify-between">Maximum expense ratio <b className="tabular-nums">{draft.maxEr.toFixed(2)}%</b></span>
+                <input type="range" min={0.3} max={2.5} step={0.05} value={draft.maxEr} onChange={e => set('maxEr', Number(e.target.value))} className="mt-3 w-full accent-emerald-500" aria-label="Maximum expense ratio" />
+              </label>
+              <div>
+                <div className="text-sm font-semibold text-ink">Preferred AMCs <span className="font-normal text-muted">(optional · {amcs.length} available)</span></div>
+                {draft.amcs.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">{draft.amcs.map(a => <Chip key={a} active onClick={() => set('amcs', draft.amcs.filter(x => x !== a))}>{a} ✕</Chip>)}</div>}
+                <input value={amcQ} onChange={e => setAmcQ(e.target.value)} placeholder="Filter AMCs" aria-label="Filter AMCs"
+                  className="mt-2 w-full rounded-2xl border border-line bg-card2 px-3 py-2 text-sm text-ink placeholder:text-faint focus:outline-none focus:ring-2 focus:ring-accent" />
+                <div className="mt-2 flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">{amcs.filter(a => !draft.amcs.includes(a) && a.toLowerCase().includes(amcQ.trim().toLowerCase())).map(a => <Chip key={a} active={false} onClick={() => set('amcs', [...draft.amcs, a])}>{a}</Chip>)}</div>
+              </div>
+              <div>
+                <div className="mb-2 text-sm font-semibold text-ink">Your policy view</div>
+                <PolicyChips active={draft.policies} onToggle={k => set('policies', togglePolicy(draft.policies, k))} />
+              </div>
+            </div>}
+            <div className="mt-6 flex items-center justify-between gap-3 border-t border-line pt-4">
+              <button type="button" onClick={() => (step > 0 ? setStep(step - 1) : onClose())} className="flex items-center gap-2 rounded-2xl px-3 py-3 text-sm font-semibold text-muted active:bg-card2">
+                <ArrowLeft size={16} aria-hidden="true" />{step > 0 ? 'Back' : 'Cancel'}
+              </button>
+              <button type="button" onClick={() => (step < 2 ? setStep(step + 1) : onSave({ ...draft, done: true }))}
+                className="flex items-center gap-2 rounded-2xl bg-accent px-6 py-3 text-sm font-bold text-accent-ink shadow-lg shadow-emerald-500/20 active:bg-accent/90">
+                {nextLabel}<ArrowRight size={16} aria-hidden="true" />
+              </button>
             </div>
-          </div>
-          {numberInput('Target amount', 'target', 100000)}
-          <label className="block text-xs font-semibold text-slate-600">
-            <span className="flex justify-between">Time horizon <b className="text-slate-900">{draft.horizon} years</b></span>
-            <input type="range" min={1} max={25} value={draft.horizon} onChange={e => set('horizon', Number(e.target.value))} className="mt-3 w-full accent-blue-600" aria-label="Time horizon in years" />
-            <span className="flex justify-between font-normal text-slate-400"><span>1</span><span>25</span></span>
-          </label>
-          {draft.horizon < 3 && <p className="flex gap-2 rounded-xl bg-amber-50 p-3 text-xs text-amber-900"><TriangleAlert size={16} className="shrink-0" />Under 3 years, the basket is built as Conservative whatever risk level you pick.</p>}
-        </>}
-        {step === 1 && <>
-          <div className="grid grid-cols-2 gap-3">{numberInput('Monthly SIP', 'sip', 500)}{numberInput('Lumpsum now', 'lumpsum', 10000)}</div>
-          <div>
-            <div className="mb-1.5 text-sm font-semibold text-slate-800">Funds you already hold</div>
-            <p className="mb-2 text-xs text-slate-500">Used to avoid overlap. They are left out of new picks.</p>
-            <div className="relative mb-2">
-              <Search size={15} className="absolute left-3 top-3 text-slate-400" aria-hidden="true" />
-              <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search your funds" aria-label="Search funds"
-                className="w-full rounded-xl border border-slate-300 py-2.5 pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-            </div>
-            <div className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 bg-white">
-              {funds.filter(f => !q || `${f.name} ${f.amc}`.toLowerCase().includes(q.toLowerCase())).map(f => (
-                <label key={f.code} className="flex items-center gap-3 px-3 py-2.5 text-sm">
-                  <input type="checkbox" className="h-4 w-4 accent-blue-600" checked={draft.existing.includes(f.code)}
-                    onChange={() => set('existing', draft.existing.includes(f.code) ? draft.existing.filter(c => c !== f.code) : [...draft.existing, f.code])} />
-                  <span className="min-w-0 flex-1 truncate">{f.short}</span><span className="shrink-0 text-xs text-slate-500">{f.category}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-        </>}
-        {step === 2 && <>
-          <div>
-            <div className="mb-2 text-sm font-semibold text-slate-800">Risk profile</div>
-            <div className="space-y-2">
-              {RISK_PROFILES.map(r => (
-                <button key={r} type="button" onClick={() => set('risk', r)}
-                  className={cx('w-full rounded-xl border p-3 text-left', draft.risk === r ? 'border-blue-600 bg-blue-50' : 'border-slate-200 bg-white')}>
-                  <div className="text-sm font-semibold text-slate-900">{r}</div>
-                  <div className="text-xs text-slate-500">{Object.entries(TEMPLATES[r]).map(([c, w]) => `${c} ${w}%`).join(' · ')}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-          <label className="block text-xs font-semibold text-slate-600">
-            <span className="flex justify-between">Maximum expense ratio <b className="text-slate-900">{draft.maxEr.toFixed(2)}%</b></span>
-            <input type="range" min={0.3} max={2.5} step={0.05} value={draft.maxEr} onChange={e => set('maxEr', Number(e.target.value))} className="mt-3 w-full accent-blue-600" aria-label="Maximum expense ratio" />
-          </label>
-          <div>
-            <div className="mb-1.5 text-sm font-semibold text-slate-800">Preferred AMCs <span className="font-normal text-slate-500">(optional)</span></div>
-            <div className="flex flex-wrap gap-1.5">{amcs.map(a => <Chip key={a} active={draft.amcs.includes(a)} onClick={() => set('amcs', draft.amcs.includes(a) ? draft.amcs.filter(x => x !== a) : [...draft.amcs, a])}>{a}</Chip>)}</div>
-          </div>
-          <div>
-            <div className="mb-1.5 text-sm font-semibold text-slate-800">Your policy view</div>
-            <PolicyChips active={draft.policies} onToggle={k => set('policies', togglePolicy(draft.policies, k))} />
-          </div>
-        </>}
-      </div>
-      <div className="pb-safe border-t border-slate-200 bg-white">
-        <div className="flex gap-2 p-3">
-          {step > 0 && <button type="button" onClick={() => setStep(step - 1)} className="flex-1 rounded-xl border border-slate-300 py-3 text-sm font-semibold text-slate-700">Back</button>}
-          {step < 2
-            ? <button type="button" onClick={() => setStep(step + 1)} className="flex-[2] rounded-xl bg-blue-600 py-3 text-sm font-semibold text-white active:bg-blue-700">Next</button>
-            : <button type="button" onClick={() => onSave({ ...draft, done: true })} className="flex-[2] rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white active:bg-emerald-700">Save &amp; build my basket</button>}
+          </section>
         </div>
       </div>
     </div>
@@ -898,51 +968,52 @@ function HomeTab({ profile, basket, plan, onEdit, onOpen }: { profile: Profile; 
   const proj = futureValue(profile.sip, profile.lumpsum, basket.planning, profile.horizon);
   const need = requiredSip(profile.target, profile.lumpsum, basket.planning, profile.horizon);
   const onTrack = proj.value >= profile.target;
-  const donut = basket.picks.map(p => ({ name: p.category, value: Math.round(p.weight * 1000) / 10 }));
+  const ct = useContext(ChartCtx);
+  const donut = basket.picks.map(p => ({ name: p.slot.label, value: Math.round(p.weight * 1000) / 10, fill: CAT_COLOR[p.category] }));
   const horizons = [5, 10, 15].map(y => ({ name: `${y}Y`, ...futureValue(profile.sip, profile.lumpsum, basket.blended, y) }));
   const chart = horizons.map(h => ({ name: h.name, Invested: Math.round(h.invested), Gains: Math.max(0, Math.round(h.value - h.invested)) }));
   return (
     <div className="space-y-4">
-      <Card title="My goal" icon={Target} right={<button type="button" onClick={onEdit} className="flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-700 active:bg-slate-200"><SlidersHorizontal size={13} />Edit</button>}>
+      <Card title="My goal" icon={Target} right={<button type="button" onClick={onEdit} className="flex items-center gap-1 rounded-lg bg-card2 px-2.5 py-1.5 text-xs font-semibold text-ink2 active:bg-line"><SlidersHorizontal size={13} />Edit</button>}>
         <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><goal.icon size={22} /></div>
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent/10 text-accent-text"><goal.icon size={22} /></div>
           <div className="min-w-0">
-            <div className="text-base font-bold text-slate-900">{goal.label}: {inrShort(profile.target)} in {profile.horizon} yrs</div>
-            <div className="text-xs text-slate-500">{inr(profile.sip)}/month + {inrShort(profile.lumpsum)} now · {basket.risk}{basket.downgraded ? ' (auto, short horizon)' : ''} · {plan}</div>
+            <div className="text-base font-bold text-ink">{goal.label}: {inrShort(profile.target)} in {profile.horizon} yrs</div>
+            <div className="text-xs text-muted">{inr(profile.sip)}/month + {inrShort(profile.lumpsum)} now · {basket.fixed ? 'goal recipe' : `${basket.risk}${basket.downgraded ? ' (capped)' : ''}`}{profile.maxDD ? ` · max drawdown ${profile.maxDD}%` : ''} · {plan}</div>
           </div>
         </div>
         <div className="mt-3 grid grid-cols-2 gap-2">
           <Stat label="Projected corpus" value={inrShort(proj.value)} sub={`at ${pct(basket.planning)} a year`} tone={onTrack ? 'pos' : 'neg'} />
           <Stat label={onTrack ? 'Status' : 'SIP needed'} value={onTrack ? 'On track' : inr(Math.ceil(need / 100) * 100)} sub={onTrack ? `${inrShort(proj.value - profile.target)} ahead` : `${inr(Math.ceil((need - profile.sip) / 100) * 100)}/mo more`} tone={onTrack ? 'pos' : 'neg'} />
         </div>
-        <p className="mt-2 text-xs text-slate-500">Planning return uses long-run category assumptions (large cap 11%, flexi 12%, mid 13%, small 14%, hybrid 9.5%, debt 7%), not recent returns.</p>
+        <p className="mt-2 text-xs text-muted">Planning return uses long-run category assumptions (large cap 11%, flexi 12%, mid 13%, small 14%, hybrid 9.5%, debt 7%), not recent returns.</p>
       </Card>
-      <Card title="Recommended basket" icon={Sparkles} right={<span className="text-xs text-slate-500">{basket.picks.length} funds</span>}>
+      <Card title="Recommended basket" icon={Sparkles} right={<span className="text-xs text-muted">{basket.rankedCount.toLocaleString('en-IN')} funds · {basket.amcCount} AMCs ranked</span>}>
         {basket.picks.length ? (
           <div className="space-y-3">
             {basket.picks.map(p => (
-              <article key={p.fund.code} className="rounded-xl border border-slate-200 p-3">
+              <article key={p.fund.code} className="rounded-xl border border-line p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: CAT_COLOR[p.category] }} />
-                  <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">{p.category} · {(p.weight * 100).toFixed(0)}%</span>
+                  <span className="text-xs font-semibold uppercase tracking-wide text-muted">{p.slot.label} · {(p.weight * 100).toFixed(0)}%</span>
                   <EntryBadge entry={p.entry} />
                 </div>
                 <button type="button" onClick={() => onOpen(p.fund.code)} className="mt-1 flex w-full items-center gap-1 text-left">
-                  <span className="min-w-0 flex-1 truncate text-base font-bold text-slate-900">{p.fund.short}</span><ChevronRight size={18} className="text-slate-400" />
+                  <span className="min-w-0 flex-1 truncate text-base font-bold text-ink">{p.fund.short}</span><ChevronRight size={18} className="text-faint" />
                 </button>
-                <div className="text-xs text-slate-500">{p.fund.amc}{p.runnerUp ? ` · runner-up ${p.runnerUp.fund.short} (${p.runnerUp.total.toFixed(0)})` : ''}</div>
+                <div className="text-xs text-muted">{p.fund.amc}{p.fund.sub ? ` · ${p.fund.sub}` : ''}{p.runnerUp ? ` · runner-up ${p.runnerUp.fund.short} (${p.runnerUp.total.toFixed(0)})` : ''}</div>
                 <div className="mt-2 grid grid-cols-3 gap-2">
-                  <div><div className="text-xs text-slate-500">SIP / month</div><div className="text-base font-bold tabular-nums">{inr(p.sip)}</div></div>
-                  <div><div className="text-xs text-slate-500">Lumpsum</div><div className="text-base font-bold tabular-nums">{inr(p.lump)}</div></div>
-                  <div className="text-right"><div className="text-xs text-slate-500">Score</div><div className="text-base font-bold tabular-nums text-blue-700">{p.total.toFixed(0)}<span className="text-xs text-slate-400">/100</span></div></div>
+                  <div><div className="text-xs text-muted">SIP / month</div><div className="text-base font-bold tabular-nums">{inr(p.sip)}</div></div>
+                  <div><div className="text-xs text-muted">Lumpsum</div><div className="text-base font-bold tabular-nums">{inr(p.lump)}</div></div>
+                  <div className="text-right"><div className="text-xs text-muted">Score</div><div className="text-base font-bold tabular-nums text-accent-text">{p.total.toFixed(0)}<span className="text-xs text-faint">/100</span></div></div>
                 </div>
                 <div className="mt-2"><ScoreBar parts={p.parts} /></div>
-                <ul className="mt-2 space-y-1">{p.reasons.map((r, i) => <li key={i} className="flex gap-2 text-sm text-slate-700"><CircleCheck size={15} className="mt-0.5 shrink-0 text-emerald-600" aria-hidden="true" />{r}</li>)}</ul>
-                {p.entry !== 'Good to Deploy' && p.lump > 0 && <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">Stagger plan: park {inr(p.lump)} in a liquid fund and move about {inr(Math.round(p.lump / 6 / 100) * 100)} a month over 6 months.</p>}
+                <ul className="mt-2 space-y-1">{p.reasons.map((r, i) => <li key={i} className="flex gap-2 text-sm text-ink2"><CircleCheck size={15} className="mt-0.5 shrink-0 text-pos" aria-hidden="true" />{r}</li>)}</ul>
+                {p.entry !== 'Good to Deploy' && p.lump > 0 && <p className="mt-2 rounded-lg bg-warn/10 px-3 py-2 text-xs text-warn">Stagger plan: park {inr(p.lump)} in a liquid fund and move about {inr(Math.round(p.lump / 6 / 100) * 100)} a month over 6 months.</p>}
               </article>
             ))}
-            {basket.notes.map((n, i) => <p key={i} className="text-xs text-amber-800">{n}</p>)}
-            <p className="text-xs text-slate-500">Score = Fundamentals 35 + Policy fit 25 + Technical entry 20 + Low overlap 20. Funds you already hold are excluded.</p>
+            {basket.notes.map((n, i) => <p key={i} className="text-xs text-warn">{n}</p>)}
+            <p className="text-xs text-muted">Score = Fundamentals 35 + Policy fit 25 + Technical entry 20 + Low overlap 20, across every AMC&apos;s schemes with a 3-year record. Funds you already hold are excluded.</p>
           </div>
         ) : <Empty>No funds match this profile&apos;s categories.</Empty>}
       </Card>
@@ -951,29 +1022,29 @@ function HomeTab({ profile, basket, plan, onEdit, onOpen }: { profile: Profile; 
           <div className="mx-auto h-44 w-44">
             <ResponsiveContainer width="100%" height={176}>
               <PieChart>
-                <Pie data={donut} dataKey="value" nameKey="name" innerRadius={48} outerRadius={80} paddingAngle={2}>{donut.map(d => <Cell key={d.name} fill={CAT_COLOR[d.name as Category]} />)}</Pie>
+                <Pie data={donut} dataKey="value" nameKey="name" innerRadius={48} outerRadius={80} paddingAngle={2} stroke={ct.card}>{donut.map(d => <Cell key={d.name} fill={d.fill} />)}</Pie>
                 <Tooltip content={<ChartTip fmt={v => `${v}%`} />} />
               </PieChart>
             </ResponsiveContainer>
           </div>
-          <ul className="mt-2 space-y-1.5 text-sm">{basket.picks.map(p => <li key={p.category} className="flex items-center gap-2"><span className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: CAT_COLOR[p.category] }} />{p.category}<span className="ml-auto text-xs tabular-nums text-slate-500">{inr(p.sip)}/mo</span><b className="w-10 text-right tabular-nums">{(p.weight * 100).toFixed(0)}%</b></li>)}</ul>
+          <ul className="mt-2 space-y-1.5 text-sm text-ink">{basket.picks.map(p => <li key={p.slot.key} className="flex items-center gap-2"><span className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: CAT_COLOR[p.category] }} /><span className="min-w-0 truncate">{p.slot.label}</span><span className="ml-auto text-xs tabular-nums text-muted">{inr(p.sip)}/mo</span><b className="w-10 text-right tabular-nums">{(p.weight * 100).toFixed(0)}%</b></li>)}</ul>
         </Card>
         <Card title="Projected wealth" icon={TrendingUp} right={<Badge tone="info">Blended CAGR {pct(basket.blended)}</Badge>}>
-          <div className="grid grid-cols-3 gap-2">{horizons.map(h => <div key={h.name} className="rounded-xl bg-slate-50 px-2 py-2"><div className="text-xs font-semibold text-slate-500">{h.name}</div><div className="text-sm font-bold tabular-nums">{inrShort(h.value)}</div><div className="text-[11px] text-slate-500">Inv {inrShort(h.invested)}</div></div>)}</div>
+          <div className="grid grid-cols-3 gap-2">{horizons.map(h => <div key={h.name} className="rounded-xl bg-card2 px-2 py-2"><div className="text-xs font-semibold text-muted">{h.name}</div><div className="text-sm font-bold tabular-nums">{inrShort(h.value)}</div><div className="text-[11px] text-muted">Inv {inrShort(h.invested)}</div></div>)}</div>
           <div className="mt-3 h-36">
             <ResponsiveContainer width="100%" height={144}>
               <BarChart data={chart} margin={{ top: 4, right: 4, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                <YAxis tickFormatter={(v: number) => inrShort(v)} tick={{ fontSize: 10 }} width={58} />
-                <Tooltip content={<ChartTip fmt={v => inr(v)} />} />
-                <Legend wrapperStyle={{ fontSize: 11 }} />
-                <Bar dataKey="Invested" stackId="a" fill="#94a3b8" />
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={ct.grid} />
+                <XAxis dataKey="name" tick={{ fontSize: 11, fill: ct.tick }} stroke={ct.grid} />
+                <YAxis tickFormatter={(v: number) => inrShort(v)} tick={{ fontSize: 10, fill: ct.tick }} stroke={ct.grid} width={58} />
+                <Tooltip content={<ChartTip fmt={v => inr(v)} />} cursor={{ fill: ct.grid, opacity: 0.4 }} />
+                <Legend wrapperStyle={{ fontSize: 11, color: ct.tick }} />
+                <Bar dataKey="Invested" stackId="a" fill="#64748B" />
                 <Bar dataKey="Gains" stackId="a" fill={POS} radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
-          <p className="mt-1 text-xs text-slate-500">Uses each pick&apos;s 5-yr CAGR (3-yr if shorter). Past returns are not a forecast.</p>
+          <p className="mt-1 text-xs text-muted">Uses each pick&apos;s 5-yr CAGR (3-yr if shorter). Past returns are not a forecast.</p>
         </Card>
       </div>
     </div>
@@ -981,24 +1052,49 @@ function HomeTab({ profile, basket, plan, onEdit, onOpen }: { profile: Profile; 
 }
 
 /* =============================== screener =============================== */
-function ScreenerTab({ funds, scoredMap, plan, setPlan, compare, setCompare, onOpen, onCompare, onAdd }: {
+const PAGE = 40;
+const selectCls = 'min-w-0 rounded-xl border border-line bg-card2 px-2.5 py-2 text-xs font-semibold text-ink2 focus:outline-none focus:ring-2 focus:ring-accent';
+function ScreenerTab({ funds, scoredMap, plan, setPlan, compare, setCompare, onOpen, onCompare, onAdd, focusKey, asOf }: {
   funds: Fund[]; scoredMap: Record<string, Scored>; plan: Plan; setPlan: (p: Plan) => void; compare: string[]; setCompare: (c: string[]) => void;
-  onOpen: (code: string) => void; onCompare: () => void; onAdd: () => void;
+  onOpen: (code: string) => void; onCompare: () => void; onAdd: () => void; focusKey: number; asOf: string | null;
 }) {
   const [q, setQ] = useState('');
-  const [cats, setCats] = useState<Category[]>([]);
-  const [amcs, setAmcs] = useState<string[]>([]);
-  const [risks, setRisks] = useState<string[]>([]);
+  const [cat, setCat] = useState<Category | 'All'>('All');
+  const [amc, setAmc] = useState('All');
+  const [sub, setSub] = useState('All');
+  const [risk, setRisk] = useState('All');
   const [sort, setSort] = useState('score');
+  const [limit, setLimit] = useState(PAGE);
   const [warn, setWarn] = useState('');
-  const allAmcs = useMemo(() => [...new Set(funds.map(f => f.amc))].sort(), [funds]);
-  const allRisks = useMemo(() => [...new Set(funds.map(f => f.riskometer).filter(r => r !== '—'))], [funds]);
-  const sorters: Record<string, (f: Fund) => number | string> = {
-    score: f => -(scoredMap[f.code]?.total ?? 0), er: f => planView(f, plan).er ?? 99, aum: f => -(f.aum ?? 0), c3: f => -(planView(f, plan).m.cagr3 ?? -9), sharpe: f => -(f.live.sharpe ?? -9), name: f => f.short
-  };
-  const list = funds.filter(f => (!cats.length || cats.includes(f.category)) && (!amcs.length || amcs.includes(f.amc)) && (!risks.length || risks.includes(f.riskometer)) && (!q || `${f.name} ${f.amc}`.toLowerCase().includes(q.toLowerCase())))
-    .sort((a, b) => { const x = sorters[sort](a), y = sorters[sort](b); return typeof x === 'string' ? x.localeCompare(String(y)) : x - Number(y); });
-  const tog = <T,>(arr: T[], set: (v: T[]) => void, v: T) => set(arr.includes(v) ? arr.filter(x => x !== v) : [...arr, v]);
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (focusKey) searchRef.current?.focus(); }, [focusKey]);
+  useEffect(() => { setLimit(PAGE); }, [q, cat, amc, sub, risk, sort]);
+  useEffect(() => { setSub('All'); }, [cat]);
+  const amcCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const f of funds) if (cat === 'All' || f.category === cat) m.set(f.amc, (m.get(f.amc) || 0) + 1);
+    return [...m.entries()].sort((x, y) => x[0].localeCompare(y[0]));
+  }, [funds, cat]);
+  const subs = useMemo(() => [...new Set(funds.filter(f => cat === 'All' || f.category === cat).map(f => f.sub).filter(Boolean))].sort(), [funds, cat]);
+  const risks = useMemo(() => [...new Set(funds.map(f => f.riskometer).filter(r => r && r !== '—'))], [funds]);
+  const totalAmcs = useMemo(() => new Set(funds.map(f => f.amc)).size, [funds]);
+  const list = useMemo(() => {
+    const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const scoreOf = (f: Fund) => scoredMap[f.code]?.total ?? -1;
+    const hasData = (f: Fund) => isNum(f.live.cagr1) || isNum(f.live.cagr3);
+    const sorters: Record<string, (a: Fund, b: Fund) => number> = {
+      score: (a, b) => Number(hasData(b)) - Number(hasData(a)) || scoreOf(b) - scoreOf(a),
+      c3: (a, b) => (planView(b, plan).m.cagr3 ?? -9) - (planView(a, plan).m.cagr3 ?? -9),
+      c1: (a, b) => (planView(b, plan).m.cagr1 ?? -9) - (planView(a, plan).m.cagr1 ?? -9),
+      sharpe: (a, b) => (b.live.sharpe ?? -9) - (a.live.sharpe ?? -9),
+      mdd: (a, b) => (b.live.mdd ?? -9) - (a.live.mdd ?? -9),
+      er: (a, b) => (planView(a, plan).er ?? 99) - (planView(b, plan).er ?? 99),
+      name: (a, b) => a.short.localeCompare(b.short)
+    };
+    return funds.filter(f => (cat === 'All' || f.category === cat) && (amc === 'All' || f.amc === amc) && (sub === 'All' || f.sub === sub) && (risk === 'All' || f.riskometer === risk)
+      && (!words.length || words.every(w => `${f.name} ${f.amc} ${f.sub}`.toLowerCase().includes(w)))).sort(sorters[sort]);
+  }, [funds, scoredMap, plan, q, cat, amc, sub, risk, sort]);
+  const listAmcs = useMemo(() => new Set(list.map(f => f.amc)).size, [list]);
   const toggleCmp = (code: string) => {
     setWarn('');
     if (compare.includes(code)) setCompare(compare.filter(c => c !== code));
@@ -1008,41 +1104,63 @@ function ScreenerTab({ funds, scoredMap, plan, setPlan, compare, setCompare, onO
   return (
     <div className="space-y-3">
       <div className="relative">
-        <Search size={16} className="absolute left-3 top-3 text-slate-400" aria-hidden="true" />
-        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search fund or AMC" aria-label="Search funds" className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        <Search size={16} className="absolute left-3 top-3 text-faint" aria-hidden="true" />
+        <input ref={searchRef} value={q} onChange={e => setQ(e.target.value)} placeholder={`Search ${funds.length.toLocaleString('en-IN')} schemes from ${totalAmcs} AMCs`} aria-label="Search funds"
+          className="w-full rounded-2xl border border-line bg-card py-2.5 pl-9 pr-3 text-sm text-ink placeholder:text-faint focus:outline-none focus:ring-2 focus:ring-accent" />
       </div>
-      <div className="no-scrollbar -mx-4 flex gap-1.5 overflow-x-auto px-4">{CATEGORIES.map(c => <Chip key={c} active={cats.includes(c)} onClick={() => tog(cats, setCats, c)}>{c}</Chip>)}</div>
-      <div className="no-scrollbar -mx-4 flex gap-1.5 overflow-x-auto px-4">{allAmcs.map(a => <Chip key={a} active={amcs.includes(a)} onClick={() => tog(amcs, setAmcs, a)}>{a}</Chip>)}</div>
-      <div className="no-scrollbar -mx-4 flex gap-1.5 overflow-x-auto px-4">{allRisks.map(r => <Chip key={r} active={risks.includes(r)} onClick={() => tog(risks, setRisks, r)}>{r}</Chip>)}</div>
+      <div className="no-scrollbar -mx-4 flex gap-1.5 overflow-x-auto px-4">
+        <Chip active={cat === 'All'} onClick={() => setCat('All')}>All</Chip>
+        {CATEGORIES.map(c => <Chip key={c} active={cat === c} onClick={() => setCat(cat === c ? 'All' : c)}>{c === 'Other' ? 'Thematic & other' : c}</Chip>)}
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <select value={amc} onChange={e => setAmc(e.target.value)} aria-label="AMC" className={selectCls}>
+          <option value="All">All AMCs ({amcCounts.length})</option>
+          {amcCounts.map(([a, n]) => <option key={a} value={a}>{a} ({n})</option>)}
+        </select>
+        <select value={sub} onChange={e => setSub(e.target.value)} aria-label="Scheme type" className={selectCls}>
+          <option value="All">All types</option>
+          {subs.map(x => <option key={x} value={x}>{x}</option>)}
+        </select>
+        <select value={sort} onChange={e => setSort(e.target.value)} aria-label="Sort" className={selectCls}>
+          <option value="score">Sort: score</option><option value="c3">3Y CAGR</option><option value="c1">1Y CAGR</option><option value="sharpe">Sharpe</option><option value="mdd">Smallest drawdown</option><option value="er">Expense ratio</option><option value="name">Name</option>
+        </select>
+        <select value={risk} onChange={e => setRisk(e.target.value)} aria-label="Riskometer" className={selectCls}>
+          <option value="All">Any riskometer</option>
+          {risks.map(r => <option key={r} value={r}>{r}</option>)}
+        </select>
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         <Segmented<Plan> options={['Direct', 'Regular']} value={plan} onChange={setPlan} />
-        <select value={sort} onChange={e => setSort(e.target.value)} aria-label="Sort" className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700">
-          <option value="score">Sort: score</option><option value="er">Expense ratio</option><option value="aum">AUM</option><option value="c3">3Y CAGR</option><option value="sharpe">Sharpe</option><option value="name">Name</option>
-        </select>
-        <button type="button" onClick={onAdd} className="ml-auto flex items-center gap-1 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white active:bg-blue-700"><Plus size={14} />Add any fund</button>
+        <button type="button" onClick={onAdd} className="ml-auto flex items-center gap-1 rounded-xl border border-line bg-card2 px-3 py-2 text-xs font-semibold text-ink2 active:bg-line"><Plus size={14} />Other plan / new fund</button>
       </div>
-      {plan === 'Regular' && <p className="text-xs text-amber-800">Regular-plan figures are modelled from Direct data minus the expense gap.</p>}
-      <Card title={`${list.length} schemes`} icon={Filter} right={<span className={cx('text-xs', warn ? 'font-semibold text-red-700' : 'text-slate-500')}>{warn || `Compare ${compare.length}/3`}</span>}>
-        <div className="divide-y divide-slate-100">
-          {list.map(f => {
+      {plan === 'Regular' && <p className="text-xs text-warn">Regular-plan figures are modelled from Direct data minus the expense gap.</p>}
+      {risk !== 'All' && <p className="text-xs text-muted">Riskometer is known for the built-in funds only.</p>}
+      <Card title={`${list.length.toLocaleString('en-IN')} schemes · ${listAmcs} AMCs`} icon={Filter} right={<span className={cx('text-xs', warn ? 'font-semibold text-neg' : 'text-muted')}>{warn || `Compare ${compare.length}/3`}</span>}>
+        <div className="divide-y divide-line2">
+          {list.slice(0, limit).map(f => {
             const pv = planView(f, plan);
+            const sc = scoredMap[f.code];
+            const hasData = isNum(f.live.cagr1) || isNum(f.live.cagr3);
             return (
               <div key={f.code} className="flex items-center gap-3 py-2.5">
-                <label className="-m-2 shrink-0 p-2"><input type="checkbox" checked={compare.includes(f.code)} onChange={() => toggleCmp(f.code)} aria-label={`Compare ${f.short}`} className="h-5 w-5 accent-blue-600" /></label>
+                <label className="-m-2 shrink-0 p-2"><input type="checkbox" checked={compare.includes(f.code)} onChange={() => toggleCmp(f.code)} aria-label={`Compare ${f.short}`} className="h-5 w-5 accent-emerald-500" /></label>
                 <button type="button" onClick={() => onOpen(f.code)} className="min-w-0 flex-1 text-left">
-                  <div className="flex items-center gap-2"><span className="truncate text-sm font-semibold">{f.short}</span>{f.custom && <Badge tone="info">Added</Badge>}</div>
-                  <div className="truncate text-xs text-slate-500">{f.amc} · {f.category} · ER {num(pv.er)}% · 3Y {pct(pv.m.cagr3)} · Sharpe {num(f.live.sharpe)}</div>
-                  <div className="mt-1 flex flex-wrap gap-1"><RiskBadge value={f.riskometer} /><TrendBadge trend={f.liveTech.trend} /></div>
+                  <div className="flex items-center gap-2"><span className="truncate text-sm font-semibold text-ink">{f.short}</span>{f.custom && <Badge tone="info">Added</Badge>}</div>
+                  <div className="truncate text-xs text-muted">{f.amc} · {f.sub || f.category}</div>
+                  <div className="truncate text-xs text-muted">{hasData ? `1Y ${pct(pv.m.cagr1)} · 3Y ${pct(pv.m.cagr3)} · Sharpe ${num(f.live.sharpe)} · DD ${pct(f.live.mdd, 0)}` : 'Tap to load its NAV history'}</div>
+                  {(f.riskometer !== '—' || hasData) && <div className="mt-1 flex flex-wrap gap-1">{f.riskometer !== '—' && <RiskBadge value={f.riskometer} />}{hasData && f.category !== 'Debt' && <TrendBadge trend={f.liveTech.trend} />}{f.eligible === false && <Badge>Screener only</Badge>}</div>}
                 </button>
-                <div className="w-10 text-right"><div className="text-base font-bold tabular-nums text-blue-700">{scoredMap[f.code] ? scoredMap[f.code].total.toFixed(0) : '—'}</div><div className="text-[10px] text-slate-400">score</div></div>
+                <div className="w-10 text-right"><div className="text-base font-bold tabular-nums text-accent-text">{sc && hasData ? sc.total.toFixed(0) : '—'}</div><div className="text-[10px] text-faint">score</div></div>
               </div>
             );
           })}
           {!list.length && <Empty>No schemes match these filters.</Empty>}
         </div>
+        {list.length > limit && <button type="button" onClick={() => setLimit(limit + PAGE)} className="mt-3 w-full rounded-2xl border border-line bg-card2 py-2.5 text-sm font-semibold text-ink2 active:bg-line">Show {Math.min(PAGE, list.length - limit)} more · {limit.toLocaleString('en-IN')} of {list.length.toLocaleString('en-IN')}</button>}
+        <p className="mt-3 text-xs text-muted">Every AMC&apos;s open-ended Direct Growth schemes{asOf ? `, NAVs as of ${fmtDate(asOf)}` : ''}. Metrics update live when you open a fund.</p>
       </Card>
       {compare.length > 0 && (
-        <button type="button" onClick={onCompare} className="sticky bottom-24 z-10 flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white shadow-lg active:bg-slate-800">
+        <button type="button" onClick={onCompare} className="sticky bottom-24 z-10 flex w-full items-center justify-center gap-2 rounded-2xl bg-accent py-3 text-sm font-bold text-accent-ink shadow-lg shadow-emerald-500/20 active:bg-accent/90">
           <GitCompare size={16} />Compare {compare.length} fund{compare.length > 1 ? 's' : ''}
         </button>
       )}
@@ -1050,6 +1168,7 @@ function ScreenerTab({ funds, scoredMap, plan, setPlan, compare, setCompare, onO
   );
 }
 function CompareSheet({ funds, scoredMap, plan, onClose, onOpen }: { funds: Fund[]; scoredMap: Record<string, Scored>; plan: Plan; onClose: () => void; onOpen: (code: string) => void }) {
+  const SERIES = useContext(ChartCtx).series;
   const rows: Array<[string, (f: Fund) => number | string | null, 'hi' | 'lo' | null, ((v: number) => string) | null]> = [
     ['Category', f => f.category, null, null], ['Riskometer', f => f.riskometer, null, null], ['AUM', f => f.aum, null, v => crore(v)],
     ['Expense ratio', f => planView(f, plan).er, 'lo', v => `${num(v)}%`], ['1Y CAGR', f => planView(f, plan).m.cagr1, 'hi', v => pct(v)], ['3Y CAGR', f => planView(f, plan).m.cagr3, 'hi', v => pct(v)],
@@ -1058,13 +1177,13 @@ function CompareSheet({ funds, scoredMap, plan, onClose, onOpen }: { funds: Fund
     ['Max drawdown', f => f.live.mdd, 'hi', v => pct(v)], ['Trend', f => f.liveTech.trend, null, null], ['RSI (14)', f => f.liveTech.rsi, null, v => num(v, 0)], ['Score /100', f => scoredMap[f.code]?.total ?? null, 'hi', v => num(v, 0)]
   ];
   return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-slate-50">
+    <div className="fixed inset-0 z-40 flex flex-col bg-bg">
       <SheetHeader title="Compare funds" onClose={onClose} />
       <div className="flex-1 overflow-auto p-3">
-        <table className="w-full min-w-[22rem] border-separate border-spacing-0 rounded-xl bg-white text-sm shadow-sm">
+        <table className="w-full min-w-[22rem] border-separate border-spacing-0 rounded-xl bg-card text-sm shadow-sm">
           <thead><tr>
-            <th className="sticky left-0 top-0 z-10 rounded-tl-xl bg-slate-100 px-3 py-2 text-left text-xs font-semibold text-slate-500">Metric</th>
-            {funds.map((f, i) => <th key={f.code} className="bg-slate-100 px-3 py-2 text-right text-xs font-semibold text-slate-700"><button type="button" onClick={() => onOpen(f.code)} className="text-right"><span className="mr-1 inline-block h-2 w-2 rounded-sm" style={{ background: SERIES[i] }} />{f.short}</button></th>)}
+            <th className="sticky left-0 top-0 z-10 rounded-tl-xl bg-card2 px-3 py-2 text-left text-xs font-semibold text-muted">Metric</th>
+            {funds.map((f, i) => <th key={f.code} className="bg-card2 px-3 py-2 text-right text-xs font-semibold text-ink2"><button type="button" onClick={() => onOpen(f.code)} className="text-right"><span className="mr-1 inline-block h-2 w-2 rounded-sm" style={{ background: SERIES[i] }} />{f.short}</button></th>)}
           </tr></thead>
           <tbody>
             {rows.map(([label, get, dir, fmt]) => {
@@ -1072,14 +1191,14 @@ function CompareSheet({ funds, scoredMap, plan, onClose, onOpen }: { funds: Fund
               const best = dir && valid.length > 1 ? (dir === 'hi' ? Math.max(...valid) : Math.min(...valid)) : null;
               return (
                 <tr key={label}>
-                  <td className="sticky left-0 border-t border-slate-100 bg-white px-3 py-2 text-xs font-medium text-slate-600">{label}</td>
-                  {vals.map((v, i) => <td key={i} className="border-t border-slate-100 px-3 py-2 text-right tabular-nums">{nums[i] != null && nums[i] === best ? <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700">{fmt ? fmt(v as number) : v}</span> : fmt && isNum(v) ? fmt(v) : v == null ? '—' : String(v)}</td>)}
+                  <td className="sticky left-0 border-t border-line2 bg-card px-3 py-2 text-xs font-medium text-ink2">{label}</td>
+                  {vals.map((v, i) => <td key={i} className="border-t border-line2 px-3 py-2 text-right tabular-nums">{nums[i] != null && nums[i] === best ? <span className="rounded bg-pos/10 px-1.5 py-0.5 font-semibold text-pos">{fmt ? fmt(v as number) : v}</span> : fmt && isNum(v) ? fmt(v) : v == null ? '—' : String(v)}</td>)}
                 </tr>
               );
             })}
           </tbody>
         </table>
-        <p className="mt-2 text-xs text-slate-500">Best value in each row is highlighted where better is clear.</p>
+        <p className="mt-2 text-xs text-muted">Best value in each row is highlighted where better is clear.</p>
       </div>
     </div>
   );
@@ -1105,28 +1224,28 @@ function AddFundSheet({ onClose, onAdd, existingCodes }: { onClose: () => void; 
     return () => { cancelled = true; clearTimeout(t); };
   }, [q]);
   return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-slate-50">
+    <div className="fixed inset-0 z-40 flex flex-col bg-card2">
       <SheetHeader title="Add any fund" onClose={onClose} />
       <div className="p-4">
         <div className="relative">
-          <Search size={16} className="absolute left-3 top-3 text-slate-400" aria-hidden="true" />
+          <Search size={16} className="absolute left-3 top-3 text-faint" aria-hidden="true" />
           <input autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder="e.g. Axis Bluechip Direct Growth" aria-label="Search all AMFI schemes"
-            className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            className="w-full rounded-xl border border-line bg-card py-2.5 pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-accent" />
         </div>
-        <p className="mt-2 text-xs text-slate-500">Searches every AMFI scheme on MFapi.in. Pick the Direct Growth option for a fair comparison. Added funds get live NAVs; upload their monthly portfolio in Holdings for overlap and policy scores.</p>
-        {state === 'loading' && <p className="mt-3 text-sm text-slate-500">Searching…</p>}
-        {state === 'error' && <p className="mt-3 text-sm text-red-700">{msg}</p>}
-        {state === 'adding' && <p className="mt-3 text-sm text-blue-700">{msg}</p>}
+        <p className="mt-2 text-xs text-muted">Searches every AMFI scheme on MFapi.in. Pick the Direct Growth option for a fair comparison. Added funds get live NAVs; upload their monthly portfolio in Holdings for overlap and policy scores.</p>
+        {state === 'loading' && <p className="mt-3 text-sm text-muted">Searching…</p>}
+        {state === 'error' && <p className="mt-3 text-sm text-neg">{msg}</p>}
+        {state === 'adding' && <p className="mt-3 text-sm text-accent-text">{msg}</p>}
       </div>
       <div className="flex-1 overflow-y-auto px-4 pb-6">
-        <div className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="divide-y divide-line2 overflow-hidden rounded-xl border border-line bg-card">
           {results.map(r => {
             const code = String(r.schemeCode), have = existingCodes.includes(code), direct = /direct/i.test(r.schemeName) && /growth/i.test(r.schemeName);
             return (
               <button key={code} type="button" disabled={have || state === 'adding'} onClick={async () => { setState('adding'); setMsg(`Fetching ${r.schemeName}…`); try { await onAdd(code, r.schemeName); } catch (e) { setState('error'); setMsg(e instanceof Error ? e.message : 'Could not add this fund.'); } }}
                 className="flex w-full items-center gap-3 px-3 py-3 text-left disabled:opacity-50">
-                <div className="min-w-0 flex-1"><div className="text-sm font-medium text-slate-900">{r.schemeName}</div><div className="text-xs text-slate-500">Code {code}{direct ? ' · Direct Growth' : ''}</div></div>
-                {have ? <Badge tone="neutral">Added</Badge> : <Plus size={18} className="text-blue-600" />}
+                <div className="min-w-0 flex-1"><div className="text-sm font-medium text-ink">{r.schemeName}</div><div className="text-xs text-muted">Code {code}{direct ? ' · Direct Growth' : ''}</div></div>
+                {have ? <Badge tone="neutral">Added</Badge> : <Plus size={18} className="text-accent-text" />}
               </button>
             );
           })}
@@ -1139,6 +1258,8 @@ function AddFundSheet({ onClose, onAdd, existingCodes }: { onClose: () => void; 
 
 /* =============================== policy radar =============================== */
 function RadarTab({ funds, profile, setPolicies, onOpen }: { funds: Fund[]; profile: Profile; setPolicies: (p: string[]) => void; onOpen: (code: string) => void }) {
+  const ct = useContext(ChartCtx);
+  const SERIES = ct.series;
   const keys = profile.policies.filter(k => POLICIES[k]);
   const [src, setSrc] = useState('All');
   const net = SECTORS.map(s => ({ sector: s, score: clamp(keys.reduce((t, k) => t + (POLICIES[k].sectors[s] || 0), 0), -10, 10) }));
@@ -1149,71 +1270,72 @@ function RadarTab({ funds, profile, setPolicies, onOpen }: { funds: Fund[]; prof
   const sources = ['All', ...new Set(HEADLINES.map(h => h.source))];
   return (
     <div className="space-y-4">
-      <Card title="Scenarios" icon={Zap} right={keys.length ? <button type="button" onClick={() => setPolicies([])} className="text-xs font-semibold text-blue-700">Clear</button> : null}>
+      <Card title="Scenarios" icon={Zap} right={keys.length ? <button type="button" onClick={() => setPolicies([])} className="text-xs font-semibold text-accent-text">Clear</button> : null}>
         <PolicyChips active={profile.policies} onToggle={k => setPolicies(togglePolicy(profile.policies, k))} />
-        {keys.length > 0 && <ul className="mt-3 space-y-1 text-xs text-slate-600">{keys.map(k => <li key={k}><b className="text-slate-800">{POLICIES[k].label}:</b> {POLICIES[k].blurb}</li>)}</ul>}
+        {keys.length > 0 && <ul className="mt-3 space-y-1 text-xs text-ink2">{keys.map(k => <li key={k}><b className="text-ink">{POLICIES[k].label}:</b> {POLICIES[k].blurb}</li>)}</ul>}
       </Card>
       <Card title="Sector radar (−10 to +10)" icon={RadarIcon}>
         {keys.length ? (
           <div className="h-64">
             <ResponsiveContainer width="100%" height={256}>
               <RadarChart data={net} outerRadius="72%">
-                <PolarGrid />
-                <PolarAngleAxis dataKey="sector" tick={{ fontSize: 11 }} />
-                <PolarRadiusAxis domain={[-10, 10]} angle={90} tick={{ fontSize: 9 }} tickCount={5} />
+                <PolarGrid stroke={ct.grid} />
+                <PolarAngleAxis dataKey="sector" tick={{ fontSize: 11, fill: ct.tick }} />
+                <PolarRadiusAxis domain={[-10, 10]} angle={90} tick={{ fontSize: 9, fill: ct.tick }} stroke={ct.grid} tickCount={5} />
                 <Radar dataKey="score" name="Net sector score" stroke={SERIES[0]} fill={SERIES[0]} fillOpacity={0.25} />
                 <Tooltip content={<ChartTip fmt={v => (v > 0 ? '+' : '') + v} />} />
               </RadarChart>
             </ResponsiveContainer>
           </div>
         ) : <Empty>Turn on a scenario to see which sectors gain or lose.</Empty>}
-        <div className="mt-2 grid grid-cols-2 gap-1.5">{net.map(n => <div key={n.sector} className={cx('flex justify-between rounded-lg px-2 py-1 text-xs font-semibold', n.score > 0 ? 'bg-emerald-50 text-emerald-800' : n.score < 0 ? 'bg-red-50 text-red-800' : 'bg-slate-50 text-slate-500')}>{n.sector}<span className="tabular-nums">{n.score > 0 ? '▲ +' : n.score < 0 ? '▼ ' : ''}{n.score}</span></div>)}</div>
+        <div className="mt-2 grid grid-cols-2 gap-1.5">{net.map(n => <div key={n.sector} className={cx('flex justify-between rounded-lg px-2 py-1 text-xs font-semibold', n.score > 0 ? 'bg-pos/10 text-pos' : n.score < 0 ? 'bg-neg/10 text-neg' : 'bg-card2 text-muted')}>{n.sector}<span className="tabular-nums">{n.score > 0 ? '▲ +' : n.score < 0 ? '▼ ' : ''}{n.score}</span></div>)}</div>
       </Card>
       <Card title="Policy Impact Score by fund" icon={Gauge}>
         {keys.length ? (
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-line2">
             {ranking.map(r => (
               <button key={r.f.code} type="button" onClick={() => onOpen(r.f.code)} className="flex w-full items-center gap-3 py-2 text-left">
                 <span className="w-32 shrink-0 truncate text-sm font-medium sm:w-48">{r.f.short}</span>
-                <div className="relative h-3 flex-1 rounded bg-slate-100"><div className="absolute bottom-0 top-0 w-px bg-slate-400" style={{ left: '50%' }} /><div className="absolute bottom-0.5 top-0.5 rounded" style={r.impact >= 0 ? { left: '50%', width: `${(r.impact / 10) * 50}%`, background: POS } : { right: '50%', width: `${(-r.impact / 10) * 50}%`, background: NEG }} /></div>
+                <div className="relative h-3 flex-1 rounded bg-card2"><div className="absolute bottom-0 top-0 w-px bg-slate-400" style={{ left: '50%' }} /><div className="absolute bottom-0.5 top-0.5 rounded" style={r.impact >= 0 ? { left: '50%', width: `${(r.impact / 10) * 50}%`, background: POS } : { right: '50%', width: `${(-r.impact / 10) * 50}%`, background: NEG }} /></div>
                 <span className={cx('w-12 text-right text-sm font-bold tabular-nums', signTone(r.impact))}>{signed(r.impact)}</span>
               </button>
             ))}
           </div>
         ) : <Empty>Pick a scenario to score every fund from −10 to +10.</Empty>}
-        <p className="mt-2 text-xs text-slate-500">Σ scenarios Σ sectors (fund weight × sector score) + market-cap tilt + bond-duration effect, capped at ±10. Funds without holdings data are hidden.</p>
+        <p className="mt-2 text-xs text-muted">Σ scenarios Σ sectors (fund weight × sector score) + market-cap tilt + bond-duration effect, capped at ±10. Funds without holdings data are hidden.</p>
       </Card>
       <Card title="Most exposed stocks" icon={TriangleAlert}>
         {keys.length && topStocks.length ? (
-          <ul className="divide-y divide-slate-100">{topStocks.map(s => (
+          <ul className="divide-y divide-line2">{topStocks.map(s => (
             <li key={s.stock} className="flex items-center gap-2 py-2 text-sm">
-              {s.c >= 0 ? <ArrowUpRight size={16} className="shrink-0 text-emerald-600" /> : <ArrowDownRight size={16} className="shrink-0 text-red-600" />}
-              <div className="min-w-0"><div className="truncate font-medium">{s.stock}</div><div className="text-xs text-slate-500">{s.sector} · in {s.funds} fund{s.funds > 1 ? 's' : ''}&apos; top 10</div></div>
+              {s.c >= 0 ? <ArrowUpRight size={16} className="shrink-0 text-pos" /> : <ArrowDownRight size={16} className="shrink-0 text-neg" />}
+              <div className="min-w-0"><div className="truncate font-medium">{s.stock}</div><div className="text-xs text-muted">{s.sector} · in {s.funds} fund{s.funds > 1 ? 's' : ''}&apos; top 10</div></div>
               <b className={cx('ml-auto tabular-nums', signTone(s.c, 2))}>{signed(s.c, 2)}</b>
             </li>))}</ul>
         ) : <Empty>Pick a scenario to see the holdings carrying the most risk or upside.</Empty>}
       </Card>
       <Card title="Policy & macro feed" icon={Newspaper}>
         <div className="no-scrollbar -mx-4 mb-2 flex gap-1.5 overflow-x-auto px-4">{sources.map(s => <Chip key={s} active={src === s} onClick={() => setSrc(s)}>{s}</Chip>)}</div>
-        <ul className="divide-y divide-slate-100">
+        <ul className="divide-y divide-line2">
           {HEADLINES.filter(h => src === 'All' || h.source === src).map((h, i) => (
             <li key={i} className="py-2.5">
-              <div className="flex flex-wrap items-center gap-2 text-xs"><Badge tone={h.source === 'RBI' ? 'dark' : h.source === 'US Fed' ? 'info' : 'neutral'}>{h.source}</Badge><span className="text-slate-500">{fmtDate(h.published)}</span>
-                {h.policyKey && POLICIES[h.policyKey] && !profile.policies.includes(h.policyKey) && <button type="button" onClick={() => setPolicies(togglePolicy(profile.policies, h.policyKey as string))} className="ml-auto font-semibold text-blue-700">Apply: {POLICIES[h.policyKey].label}</button>}</div>
-              <a href={h.url} target="_blank" rel="noopener noreferrer" className="mt-1 block text-sm text-slate-800 active:text-blue-700">{h.title} <ExternalLink size={11} className="inline" aria-hidden="true" /></a>
+              <div className="flex flex-wrap items-center gap-2 text-xs"><Badge tone={h.source === 'RBI' ? 'dark' : h.source === 'US Fed' ? 'info' : 'neutral'}>{h.source}</Badge><span className="text-muted">{fmtDate(h.published)}</span>
+                {h.policyKey && POLICIES[h.policyKey] && !profile.policies.includes(h.policyKey) && <button type="button" onClick={() => setPolicies(togglePolicy(profile.policies, h.policyKey as string))} className="ml-auto font-semibold text-accent-text">Apply: {POLICIES[h.policyKey].label}</button>}</div>
+              <a href={h.url} target="_blank" rel="noopener noreferrer" className="mt-1 block text-sm text-ink active:text-accent-text">{h.title} <ExternalLink size={11} className="inline" aria-hidden="true" /></a>
             </li>
           ))}
         </ul>
-        <div className="mt-2 grid grid-cols-2 gap-2">{MARKET.map(m => <div key={m.label} className="rounded-xl bg-slate-50 px-3 py-2"><div className="text-xs text-slate-500">{m.label}</div><div className="text-sm font-bold">{m.value} <span className="text-[11px] font-normal text-slate-500">{fmtShort(m.asOf)}</span></div><div className="text-[11px] text-slate-500">{m.note}</div></div>)}</div>
+        <div className="mt-2 grid grid-cols-2 gap-2">{MARKET.map(m => <div key={m.label} className="rounded-xl bg-card2 px-3 py-2"><div className="text-xs text-muted">{m.label}</div><div className="text-sm font-bold">{m.value} <span className="text-[11px] font-normal text-muted">{fmtShort(m.asOf)}</span></div><div className="text-[11px] text-muted">{m.note}</div></div>)}</div>
       </Card>
     </div>
   );
 }
 
 /* =============================== holdings uploader & data =============================== */
-function DataTab({ funds, uploads, setUploads, sync, onSync, cacheInfo, onClearCache, customCodes, onRemoveCustom }: {
+interface UniverseInfo { schemes: number; amcs: number; withMetrics: number; asOf: string; builtAt: string }
+function DataTab({ funds, uploads, setUploads, sync, onSync, cacheInfo, onClearCache, customCodes, onRemoveCustom, universe }: {
   funds: Fund[]; uploads: Uploads; setUploads: (u: Uploads) => void; sync: SyncState; onSync: () => void; cacheInfo: { funds: number; newest: string | null };
-  onClearCache: () => void; customCodes: string[]; onRemoveCustom: (code: string) => void;
+  onClearCache: () => void; customCodes: string[]; onRemoveCustom: (code: string) => void; universe: UniverseInfo | null;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const anyRef = useRef<HTMLInputElement>(null);
@@ -1262,79 +1384,90 @@ function DataTab({ funds, uploads, setUploads, sync, onSync, cacheInfo, onClearC
   return (
     <div className="space-y-4">
       <Card title="Monthly AMC holdings" icon={FileUp}>
-        <p className="text-sm text-slate-600">Upload a scheme&apos;s monthly portfolio disclosure (CSV or JSON). It replaces the built-in top-10 for overlap, sector and policy scoring.</p>
+        <p className="text-sm text-ink2">Upload a scheme&apos;s monthly portfolio disclosure (CSV or JSON). It replaces the built-in top-10 for overlap, sector and policy scoring.</p>
         <input ref={fileRef} type="file" accept=".csv,.json,text/csv,application/json" className="hidden" onChange={onFile} />
         <input ref={anyRef} type="file" className="hidden" onChange={onFile} />
         <div className="mt-3 flex flex-wrap gap-2">
-          <button type="button" onClick={() => fileRef.current?.click()} className="flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white active:bg-blue-700"><FileUp size={16} />Choose CSV / JSON</button>
-          <button type="button" onClick={() => anyRef.current?.click()} className="rounded-xl border border-slate-300 px-3 py-2.5 text-xs font-semibold text-slate-600">File greyed out? Browse all files</button>
+          <button type="button" onClick={() => fileRef.current?.click()} className="flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-accent-ink active:bg-accent/90"><FileUp size={16} />Choose CSV / JSON</button>
+          <button type="button" onClick={() => anyRef.current?.click()} className="rounded-xl border border-line px-3 py-2.5 text-xs font-semibold text-ink2">File greyed out? Browse all files</button>
         </div>
-        <details className="mt-3 text-xs text-slate-600">
-          <summary className="cursor-pointer font-semibold text-slate-700">Accepted formats</summary>
+        <details className="mt-3 text-xs text-ink2">
+          <summary className="cursor-pointer font-semibold text-ink2">Accepted formats</summary>
           <ul className="mt-2 list-disc space-y-1 pl-5">
             <li>AMC portfolio CSV with columns like <i>Name of the Instrument</i>, <i>ISIN</i>, <i>Industry</i>, <i>% to Net Assets</i>. Title rows above the table are skipped.</li>
             <li>Simple CSV: <code>scheme_code,stock,isin,sector,weight</code> – several schemes in one file are fine.</li>
             <li>JSON: <code>{'{"scheme_code":"122639","month":"2026-10","holdings":[{"stock":"HDFC Bank","sector":"Banking","weight":7.5}]}'}</code>, a list of such rows, or the engine&apos;s <code>holdings.json</code>.</li>
           </ul>
         </details>
-        {error && <p className="mt-3 flex gap-2 rounded-xl bg-red-50 p-3 text-sm text-red-800"><TriangleAlert size={16} className="shrink-0" />{error}</p>}
-        {done && <p className="mt-3 flex gap-2 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800"><CircleCheck size={16} className="shrink-0" />{done}</p>}
+        {error && <p className="mt-3 flex gap-2 rounded-xl bg-neg/10 p-3 text-sm text-neg"><TriangleAlert size={16} className="shrink-0" />{error}</p>}
+        {done && <p className="mt-3 flex gap-2 rounded-xl bg-pos/10 p-3 text-sm text-pos"><CircleCheck size={16} className="shrink-0" />{done}</p>}
         {parsed && (
-          <div className="mt-3 space-y-3 rounded-xl border border-slate-200 p-3">
+          <div className="mt-3 space-y-3 rounded-xl border border-line p-3">
             <div className="text-sm font-semibold">{parsed.fileName}</div>
-            {parsed.warnings.map((w, i) => <p key={i} className="text-xs text-amber-800">{w}</p>)}
+            {parsed.warnings.map((w, i) => <p key={i} className="text-xs text-warn">{w}</p>)}
             {parsed.groups.map(g => {
               const total = g.rows.reduce((s, r) => s + r.weight, 0);
               const eq = g.rows.filter(r => r.sector !== 'Cash' && r.sector !== 'Debt').sort((a, b) => b.weight - a.weight);
               return (
-                <div key={g.key} className="rounded-lg bg-slate-50 p-3">
-                  <div className="text-xs text-slate-500">{g.schemeName || (g.code ? `Scheme ${g.code}` : 'Holdings in file')} · {g.rows.length} rows · {total.toFixed(1)}% of NAV · {fmtMonth(g.month)}</div>
-                  <label className="mt-2 block text-xs font-semibold text-slate-600">Apply to
-                    <select value={targets[g.key] || ''} onChange={e => setTargets(t => ({ ...t, [g.key]: e.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm">
+                <div key={g.key} className="rounded-lg bg-card2 p-3">
+                  <div className="text-xs text-muted">{g.schemeName || (g.code ? `Scheme ${g.code}` : 'Holdings in file')} · {g.rows.length} rows · {total.toFixed(1)}% of NAV · {fmtMonth(g.month)}</div>
+                  <label className="mt-2 block text-xs font-semibold text-ink2">Apply to
+                    <select value={targets[g.key] || ''} onChange={e => setTargets(t => ({ ...t, [g.key]: e.target.value }))} className="mt-1 w-full rounded-lg border border-line bg-card px-2 py-2 text-sm">
                       <option value="">Choose a fund…</option>
                       {funds.map(f => <option key={f.code} value={f.code}>{f.short} · {f.amc}</option>)}
                     </select>
                   </label>
-                  <ul className="mt-2 space-y-0.5 text-xs text-slate-700">{eq.slice(0, 5).map((r, i) => <li key={`${r.stock}-${i}`} className="flex gap-2"><span className="truncate">{r.stock}</span><span className="text-slate-400">{r.sector}</span><b className="ml-auto tabular-nums">{r.weight.toFixed(2)}%</b></li>)}</ul>
+                  <ul className="mt-2 space-y-0.5 text-xs text-ink2">{eq.slice(0, 5).map((r, i) => <li key={`${r.stock}-${i}`} className="flex gap-2"><span className="truncate">{r.stock}</span><span className="text-faint">{r.sector}</span><b className="ml-auto tabular-nums">{r.weight.toFixed(2)}%</b></li>)}</ul>
                 </div>
               );
             })}
             <div className="flex gap-2">
-              <button type="button" onClick={() => setParsed(null)} className="flex-1 rounded-xl border border-slate-300 py-2.5 text-sm font-semibold text-slate-700">Cancel</button>
-              <button type="button" onClick={apply} className="flex-[2] rounded-xl bg-emerald-600 py-2.5 text-sm font-semibold text-white active:bg-emerald-700">Apply holdings</button>
+              <button type="button" onClick={() => setParsed(null)} className="flex-1 rounded-xl border border-line py-2.5 text-sm font-semibold text-ink2">Cancel</button>
+              <button type="button" onClick={apply} className="flex-[2] rounded-xl bg-accent py-2.5 text-sm font-semibold text-accent-ink active:bg-accent/90">Apply holdings</button>
             </div>
           </div>
         )}
         {Object.keys(uploads).length > 0 && (
           <div className="mt-4">
-            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Uploaded portfolios</div>
-            <ul className="divide-y divide-slate-100">{Object.entries(uploads).map(([code, u]) => {
+            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">Uploaded portfolios</div>
+            <ul className="divide-y divide-line2">{Object.entries(uploads).map(([code, u]) => {
               const f = funds.find(x => x.code === code);
               return (
                 <li key={code} className="flex items-center gap-2 py-2 text-sm">
-                  <div className="min-w-0 flex-1"><div className="truncate font-medium">{f ? f.short : `Scheme ${code}`}</div><div className="truncate text-xs text-slate-500">{fmtMonth(u.month)} · {u.rows.length} rows · {u.fileName}</div></div>
-                  <button type="button" onClick={() => { const next = { ...uploads }; delete next[code]; setUploads(next); }} aria-label="Remove upload" className="rounded-lg p-2 text-slate-500 active:bg-slate-100"><Trash2 size={16} /></button>
+                  <div className="min-w-0 flex-1"><div className="truncate font-medium">{f ? f.short : `Scheme ${code}`}</div><div className="truncate text-xs text-muted">{fmtMonth(u.month)} · {u.rows.length} rows · {u.fileName}</div></div>
+                  <button type="button" onClick={() => { const next = { ...uploads }; delete next[code]; setUploads(next); }} aria-label="Remove upload" className="rounded-lg p-2 text-muted active:bg-card2"><Trash2 size={16} /></button>
                 </li>
               );
             })}</ul>
           </div>
         )}
       </Card>
-      <Card title="Live NAV sync" icon={Database} right={<button type="button" onClick={onSync} disabled={sync.state === 'syncing'} className="flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white disabled:opacity-60"><RefreshCw size={13} className={sync.state === 'syncing' ? 'animate-spin' : ''} />Sync now</button>}>
+      <Card title="All-AMC fund universe" icon={Building2}>
+        {universe ? <>
+          <div className="grid grid-cols-2 gap-2">
+            <Stat label="Schemes" value={universe.schemes.toLocaleString('en-IN')} sub="Direct Growth" />
+            <Stat label="AMCs" value={String(universe.amcs)} sub="all on AMFI" />
+            <Stat label="With metrics" value={universe.withMetrics.toLocaleString('en-IN')} sub="5-yr NAV history" />
+            <Stat label="NAVs as of" value={fmtDate(universe.asOf)} sub={`built ${fmtDate(universe.builtAt)}`} />
+          </div>
+          <p className="mt-2 text-xs text-muted">Built into this app from AMFI&apos;s complete NAV list and MFapi.in histories. Funds you open, hold or get recommended switch to live NAVs. Re-run the GitHub build to refresh the whole list.</p>
+        </> : <p className="text-sm text-muted">This build has no all-AMC list, so only the built-in and added funds are ranked. Re-run the GitHub build while online to include every AMC.</p>}
+      </Card>
+      <Card title="Live NAV sync" icon={Database} right={<button type="button" onClick={onSync} disabled={sync.state === 'syncing'} className="flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1.5 text-xs font-semibold text-accent-ink disabled:opacity-60"><RefreshCw size={13} className={sync.state === 'syncing' ? 'animate-spin' : ''} />Sync now</button>}>
         <div className="grid grid-cols-2 gap-2">
           <Stat label="Status" value={sync.state === 'syncing' ? `Syncing ${sync.done}/${sync.total}` : sync.state === 'live' ? 'Live' : sync.state === 'partial' ? 'Partly live' : sync.state === 'offline' ? 'Offline' : 'Not synced yet'} tone={sync.state === 'live' ? 'pos' : sync.state === 'offline' ? 'neg' : undefined} />
           <Stat label="Last sync" value={syncTime(sync.lastSync)} sub={syncDay(sync.lastSync)} />
           <Stat label="Funds with live history" value={`${cacheInfo.funds} / ${funds.length}`} />
           <Stat label="Latest NAV date" value={fmtDate(cacheInfo.newest || SAMPLE_NAV_DATE)} sub={cacheInfo.newest ? 'from MFapi.in' : 'built-in data'} />
         </div>
-        {sync.message && <p className="mt-2 text-xs text-slate-600">{sync.message}</p>}
-        <p className="mt-2 text-xs text-slate-500">NAVs come from MFapi.in (AMFI). The app syncs on launch when data is over 6 hours old, keeps 5 years of history on the phone, and falls back to the last good data – or the built-in data – when offline.</p>
-        <button type="button" onClick={onClearCache} className="mt-3 rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600">Clear cached NAVs</button>
+        {sync.message && <p className="mt-2 text-xs text-ink2">{sync.message}</p>}
+        <p className="mt-2 text-xs text-muted">NAVs come from MFapi.in (AMFI). The app syncs on launch when data is over 6 hours old, keeps 5 years of history on the phone, and falls back to the last good data – or the built-in data – when offline.</p>
+        <button type="button" onClick={onClearCache} className="mt-3 rounded-xl border border-line px-3 py-2 text-xs font-semibold text-ink2">Clear cached NAVs</button>
       </Card>
       {customCodes.length > 0 && (
         <Card title="Funds you added" icon={Plus}>
-          <ul className="divide-y divide-slate-100">{customCodes.map(code => { const f = funds.find(x => x.code === code); return (
-            <li key={code} className="flex items-center gap-2 py-2 text-sm"><span className="min-w-0 flex-1 truncate">{f ? f.name : code}</span><button type="button" onClick={() => onRemoveCustom(code)} aria-label="Remove fund" className="rounded-lg p-2 text-slate-500 active:bg-slate-100"><Trash2 size={16} /></button></li>); })}</ul>
+          <ul className="divide-y divide-line2">{customCodes.map(code => { const f = funds.find(x => x.code === code); return (
+            <li key={code} className="flex items-center gap-2 py-2 text-sm"><span className="min-w-0 flex-1 truncate">{f ? f.name : code}</span><button type="button" onClick={() => onRemoveCustom(code)} aria-label="Remove fund" className="rounded-lg p-2 text-muted active:bg-card2"><Trash2 size={16} /></button></li>); })}</ul>
         </Card>
       )}
     </div>
@@ -1343,7 +1476,9 @@ function DataTab({ funds, uploads, setUploads, sync, onSync, cacheInfo, onClearC
 
 /* =============================== deep-dive drawer =============================== */
 const RANGES: Array<{ id: string; days: number }> = [{ id: '3M', days: 91 }, { id: '6M', days: 182 }, { id: '1Y', days: 365 }, { id: '3Y', days: 1096 }, { id: '5Y', days: 1827 }];
-function FundDrawer({ fund, scored, plan, existing, keys, onClose }: { fund: Fund; scored: Scored | undefined; plan: Plan; existing: Fund[]; keys: string[]; onClose: () => void }) {
+function FundDrawer({ fund, scored, plan, existing, keys, loading, onClose }: { fund: Fund; scored: Scored | undefined; plan: Plan; existing: Fund[]; keys: string[]; loading: boolean; onClose: () => void }) {
+  const ct = useContext(ChartCtx);
+  const SERIES = ct.series;
   const [range, setRange] = useState('1Y');
   const [show, setShow] = useState({ d50: true, d200: true });
   const [open, setOpen] = useState(false);
@@ -1369,20 +1504,20 @@ function FundDrawer({ fund, scored, plan, existing, keys, onClose }: { fund: Fun
   const sectorRows = [...SECTORS, 'Other'].map(s => ({ s, w: fund.sectors[s] || 0 })).filter(x => x.w > 0.05).sort((a, b) => b.w - a.w);
   return (
     <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label={fund.short}>
-      <button type="button" aria-label="Close details" onClick={onClose} className={cx('absolute inset-0 bg-slate-950/50 transition-opacity duration-200', open ? 'opacity-100' : 'opacity-0')} />
-      <div className={cx('absolute inset-y-0 right-0 flex w-full max-w-xl flex-col bg-slate-50 shadow-2xl transition-transform duration-200', open ? 'translate-x-0' : 'translate-x-full')}>
-        <SheetHeader title={fund.short} onClose={onClose} back right={scored ? <span className="rounded-lg bg-blue-600 px-2 py-1 text-xs font-bold">{scored.total.toFixed(0)}/100</span> : null} />
+      <button type="button" aria-label="Close details" onClick={onClose} className={cx('absolute inset-0 bg-black/60 transition-opacity duration-200', open ? 'opacity-100' : 'opacity-0')} />
+      <div className={cx('absolute inset-y-0 right-0 flex w-full max-w-xl flex-col bg-bg shadow-2xl transition-transform duration-200', open ? 'translate-x-0' : 'translate-x-full')}>
+        <SheetHeader title={fund.short} onClose={onClose} back right={scored && (isNum(fund.live.cagr1) || isNum(fund.live.cagr3)) ? <span className="rounded-lg bg-accent px-2 py-1 text-xs font-bold text-accent-ink">{scored.total.toFixed(0)}/100</span> : null} />
         <div className="pb-safe flex-1 overflow-y-auto"><div className="space-y-4 p-4">
           <div>
-            <div className="text-xs text-slate-500">{fund.name}</div>
-            <div className="mt-1 flex flex-wrap items-center gap-1.5"><Badge>{fund.amc}</Badge><Badge>{fund.category}{fund.sub && !fund.custom ? ` · ${fund.sub}` : ''}</Badge><RiskBadge value={fund.riskometer} /><TrendBadge trend={t.trend} />{scored && <EntryBadge entry={scored.entry} />}</div>
+            <div className="text-xs text-muted">{fund.name}</div>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5"><Badge icon={Building2}>{fund.amc}</Badge><Badge>{fund.sub || fund.category}</Badge>{fund.riskometer !== '—' && <RiskBadge value={fund.riskometer} />}{fund.category !== 'Debt' && (isNum(t.rsi) || isNum(t.dma200)) && <TrendBadge trend={t.trend} />}{scored && <EntryBadge entry={scored.entry} />}{fund.eligible === false && <Badge tone="warn">Not used in baskets</Badge>}</div>
             <div className="mt-2 flex items-baseline gap-2">
               <span className="text-2xl font-bold tabular-nums">{isNum(fund.nav) ? '₹' + fund.nav.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}</span>
-              {isNum(fund.dayChange) && <span className={cx('text-sm font-semibold', fund.dayChange >= 0 ? 'text-emerald-700' : 'text-red-700')}>{fund.dayChange >= 0 ? '▲' : '▼'} {pct(fund.dayChange, 2, true)}</span>}
-              <span className="text-xs text-slate-500">NAV {fmtDate(fund.navDate)} · {fund.histSource === 'live' ? 'live' : 'built-in'}</span>
+              {isNum(fund.dayChange) && <span className={cx('text-sm font-semibold', fund.dayChange >= 0 ? 'text-pos' : 'text-neg')}>{fund.dayChange >= 0 ? '▲' : '▼'} {pct(fund.dayChange, 2, true)}</span>}
+              <span className="text-xs text-muted">NAV {fmtDate(fund.navDate)} · {fund.histSource === 'live' ? 'live' : loading ? 'loading live data…' : fund.origin === 'universe' ? 'all-AMC snapshot' : 'built-in'}</span>
             </div>
           </div>
-          {scored && <Card title="100-point score" icon={Gauge}><ScoreBar parts={scored.parts} />{scored.limited && <p className="mt-2 text-xs text-amber-800">No holdings data: overlap and policy are neutral until you upload its portfolio.</p>}</Card>}
+          {scored && <Card title="100-point score" icon={Gauge}><ScoreBar parts={scored.parts} />{scored.limited && <p className="mt-2 text-xs text-warn">{scored.estimated ? `No holdings data, so policy and overlap use the ${fund.category} average.` : 'No holdings data: policy and overlap are neutral.'} Upload its monthly portfolio for an exact score.</p>}</Card>}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             <Stat label="AUM" value={crore(fund.aum)} /><Stat label="Expense ratio" value={isNum(pv.er) ? `${num(pv.er)}%` : '—'} sub={plan + (pv.modelled ? ' (modelled)' : '')} />
             <Stat label="1Y CAGR" value={pct(m.cagr1)} tone={isNum(m.cagr1) ? (m.cagr1 >= 0 ? 'pos' : 'neg') : undefined} /><Stat label="3Y CAGR" value={pct(m.cagr3)} /><Stat label="5Y CAGR" value={pct(m.cagr5)} />
@@ -1390,62 +1525,62 @@ function FundDrawer({ fund, scored, plan, existing, keys, onClose }: { fund: Fun
             <Stat label="Beta" value={num(fund.live.beta)} /><Stat label="Sharpe" value={num(fund.live.sharpe)} sub="rf 6.8%" /><Stat label="Sortino" value={num(fund.live.sortino)} />
             <Stat label="Std deviation" value={pct(fund.live.sd)} sub="annualised" /><Stat label="Max drawdown" value={pct(fund.live.mdd)} sub="3 years" tone="neg" />
           </div>
-          <p className="text-xs text-slate-500">Metrics: {fund.metricsSource === 'live' ? 'computed on the phone from live MFapi.in NAVs' : fund.metricsSource === 'mixed' ? 'live where history allows, built-in snapshot (27 Nov 2026) otherwise' : 'built-in snapshot from 27 Nov 2026 – sync for live figures'}.</p>
-          <Card title="NAV & moving averages" icon={ChartLine} right={<span className="text-xs text-slate-500">{range} <b className={isNum(view.ret) && view.ret >= 0 ? 'text-emerald-700' : 'text-red-700'}>{pct(view.ret, 1, true)}</b></span>}>
+          <p className="text-xs text-muted">Metrics: {fund.metricsSource === 'live' ? 'computed on the phone from live MFapi.in NAVs' : fund.metricsSource === 'mixed' ? `live where history allows, snapshot (${fmtDate(fund.asOf || SAMPLE_NAV_DATE)}) otherwise` : `snapshot from ${fmtDate(fund.asOf || SAMPLE_NAV_DATE)}${loading ? ' – loading live NAVs…' : ' – live once its NAV history loads'}`}.</p>
+          <Card title="NAV & moving averages" icon={ChartLine} right={<span className="text-xs text-muted">{range} <b className={isNum(view.ret) && view.ret >= 0 ? 'text-pos' : 'text-neg'}>{pct(view.ret, 1, true)}</b></span>}>
             <div className="mb-2 flex flex-wrap items-center gap-2">
               <Segmented options={ranges.map(r => r.id)} value={ranges.some(r => r.id === range) ? range : ranges[ranges.length - 1].id} onChange={setRange} />
-              <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={show.d50} onChange={e => setShow(s => ({ ...s, d50: e.target.checked }))} className="accent-blue-600" />50-DMA</label>
-              <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={show.d200} onChange={e => setShow(s => ({ ...s, d200: e.target.checked }))} className="accent-blue-600" />200-DMA</label>
+              <label className="flex items-center gap-1 text-xs text-ink2"><input type="checkbox" checked={show.d50} onChange={e => setShow(s => ({ ...s, d50: e.target.checked }))} className="accent-emerald-500" />50-DMA</label>
+              <label className="flex items-center gap-1 text-xs text-ink2"><input type="checkbox" checked={show.d200} onChange={e => setShow(s => ({ ...s, d200: e.target.checked }))} className="accent-emerald-500" />200-DMA</label>
             </div>
             {view.rows.length > 1 ? (
               <div className="h-60">
                 <ResponsiveContainer width="100%" height={240}>
                   <ComposedChart data={view.rows} margin={{ top: 6, right: 6, left: 0, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                    <XAxis dataKey="date" tickFormatter={(v: string) => fmtShort(v)} tick={{ fontSize: 10 }} minTickGap={36} />
-                    <YAxis domain={['auto', 'auto']} tickFormatter={(v: number) => navFmt(v)} tick={{ fontSize: 10 }} width={58} />
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={ct.grid} />
+                    <XAxis dataKey="date" tickFormatter={(v: string) => fmtShort(v)} tick={{ fontSize: 10, fill: ct.tick }} stroke={ct.grid} minTickGap={36} />
+                    <YAxis domain={['auto', 'auto']} tickFormatter={(v: number) => navFmt(v)} tick={{ fontSize: 10, fill: ct.tick }} stroke={ct.grid} width={58} />
                     <Tooltip content={<ChartTip fmt={navFmt} labelFmt={fmtDate} />} />
-                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    <Legend wrapperStyle={{ fontSize: 11, color: ct.tick }} />
                     <Line type="monotone" dataKey="nav" name="NAV" stroke={SERIES[0]} strokeWidth={2} dot={false} />
                     {show.d50 && <Line type="monotone" dataKey="dma50" name="50-DMA" stroke={SERIES[1]} strokeWidth={1.5} dot={false} connectNulls />}
                     {show.d200 && <Line type="monotone" dataKey="dma200" name="200-DMA" stroke={SERIES[2]} strokeWidth={1.5} dot={false} connectNulls />}
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>
-            ) : <Empty>No NAV history yet – sync when online.</Empty>}
-            <p className="mt-1 text-xs text-slate-500">Max drawdown in this view: <b className="text-red-700">{pct(view.mdd)}</b>.{fund.histSource === 'live' ? '' : ' Gaps between weekly built-in NAVs are interpolated.'}</p>
+            ) : loading ? <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted"><LoaderCircle size={18} className="animate-spin text-accent" aria-hidden="true" />Loading NAV history…</div> : <Empty>No NAV history on the phone yet – connect to the internet and reopen this fund.</Empty>}
+            <p className="mt-1 text-xs text-muted">Max drawdown in this view: <b className="text-neg">{pct(view.mdd)}</b>.{fund.histSource === 'live' ? '' : ' Gaps between weekly built-in NAVs are interpolated.'}</p>
           </Card>
           <Card title="Technical signal" icon={Activity}>
             <RsiGauge value={t.rsi} />
             <div className="mt-3 space-y-1.5 text-sm">
-              <div className="flex justify-between"><span className="text-slate-500">Trend</span><TrendBadge trend={t.trend} /></div>
-              <div className="flex justify-between"><span className="text-slate-500">50-DMA / 200-DMA</span><b className="tabular-nums">{isNum(t.dma50) ? navFmt(t.dma50) : '—'} / {isNum(t.dma200) ? navFmt(t.dma200) : '—'}</b></div>
-              <div className="flex justify-between"><span className="text-slate-500">NAV vs 200-DMA</span><b className="tabular-nums">{isNum(t.dma200) && isNum(fund.nav) ? pct(fund.nav / t.dma200 - 1, 1, true) : '—'}</b></div>
-              <div className="flex justify-between"><span className="text-slate-500">Max drawdown (1Y)</span><b className="tabular-nums">{pct(t.mdd1y)}</b></div>
+              <div className="flex justify-between"><span className="text-muted">Trend</span><TrendBadge trend={t.trend} /></div>
+              <div className="flex justify-between"><span className="text-muted">50-DMA / 200-DMA</span><b className="tabular-nums">{isNum(t.dma50) ? navFmt(t.dma50) : '—'} / {isNum(t.dma200) ? navFmt(t.dma200) : '—'}</b></div>
+              <div className="flex justify-between"><span className="text-muted">NAV vs 200-DMA</span><b className="tabular-nums">{isNum(t.dma200) && isNum(fund.nav) ? pct(fund.nav / t.dma200 - 1, 1, true) : '—'}</b></div>
+              <div className="flex justify-between"><span className="text-muted">Max drawdown (1Y)</span><b className="tabular-nums">{pct(t.mdd1y)}</b></div>
             </div>
-            <p className="mt-2 text-xs text-slate-500">Bullish: NAV and 50-DMA above 200-DMA with RSI ≥ 50. Bearish: NAV and 50-DMA below 200-DMA.</p>
+            <p className="mt-2 text-xs text-muted">Bullish: NAV and 50-DMA above 200-DMA with RSI ≥ 50. Bearish: NAV and 50-DMA below 200-DMA.</p>
           </Card>
-          <Card title="Top holdings" icon={Layers} right={<span className="text-xs text-slate-500">{fund.holdingsSource === 'upload' ? `Uploaded · ${fmtMonth(fund.uploadMonth || '')}` : fund.holdingsSource === 'factsheet' ? 'Factsheet, Nov 2026' : 'None'}</span>}>
+          <Card title="Top holdings" icon={Layers} right={<span className="text-xs text-muted">{fund.holdingsSource === 'upload' ? `Uploaded · ${fmtMonth(fund.uploadMonth || '')}` : fund.holdingsSource === 'factsheet' ? 'Factsheet, Nov 2026' : 'None'}</span>}>
             {fund.holdings.length ? (
               <ul className="space-y-1.5">{fund.holdings.map((h, i) => (
-                <li key={`${h.stock}-${i}`} className="text-sm"><div className="flex gap-2"><span className="min-w-0 flex-1 truncate">{h.stock}</span><span className="text-xs text-slate-500">{h.sector}</span><b className="w-14 text-right tabular-nums">{h.weight.toFixed(2)}%</b></div>
-                  <div className="mt-0.5 h-1 rounded-full bg-slate-100"><div className="h-1 rounded-full bg-blue-600" style={{ width: `${(100 * h.weight) / maxW}%` }} /></div></li>))}</ul>
+                <li key={`${h.stock}-${i}`} className="text-sm"><div className="flex gap-2"><span className="min-w-0 flex-1 truncate">{h.stock}</span><span className="text-xs text-muted">{h.sector}</span><b className="w-14 text-right tabular-nums">{h.weight.toFixed(2)}%</b></div>
+                  <div className="mt-0.5 h-1 rounded-full bg-card2"><div className="h-1 rounded-full bg-accent" style={{ width: `${(100 * h.weight) / maxW}%` }} /></div></li>))}</ul>
             ) : <Empty>No holdings yet. Upload the monthly portfolio in the Holdings tab.</Empty>}
-            {sectorRows.length > 0 && <div className="mt-4"><div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Sector mix</div>
-              {sectorRows.map(r => <div key={r.s} className="flex items-center gap-2 text-xs"><span className="w-16">{r.s}</span><div className="h-2 flex-1 rounded bg-slate-100"><div className="h-2 rounded" style={{ width: `${Math.min(100, r.w)}%`, background: SERIES[0] }} /></div><span className="w-12 text-right tabular-nums">{r.w.toFixed(1)}%</span></div>)}</div>}
-            {fund.category !== 'Debt' && <div className="mt-3 text-xs text-slate-500">Market cap: large {fund.marketCap.large.toFixed(0)}% · mid {fund.marketCap.mid.toFixed(0)}% · small {fund.marketCap.small.toFixed(0)}% · cash &amp; debt {(fund.marketCap.cash + fund.marketCap.debt).toFixed(0)}%</div>}
+            {sectorRows.length > 0 && <div className="mt-4"><div className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">Sector mix</div>
+              {sectorRows.map(r => <div key={r.s} className="flex items-center gap-2 text-xs"><span className="w-16">{r.s}</span><div className="h-2 flex-1 rounded bg-card2"><div className="h-2 rounded" style={{ width: `${Math.min(100, r.w)}%`, background: SERIES[0] }} /></div><span className="w-12 text-right tabular-nums">{r.w.toFixed(1)}%</span></div>)}</div>}
+            {fund.category !== 'Debt' && <div className="mt-3 text-xs text-muted">Market cap: large {fund.marketCap.large.toFixed(0)}% · mid {fund.marketCap.mid.toFixed(0)}% · small {fund.marketCap.small.toFixed(0)}% · cash &amp; debt {(fund.marketCap.cash + fund.marketCap.debt).toFixed(0)}%</div>}
           </Card>
           <Card title="Overlap with my funds" icon={GitCompare}>
             {vsExisting.length ? vsExisting.map(({ e, o }) => (
               <div key={e.code} className="py-1.5">
-                <div className="flex text-sm"><span className="min-w-0 flex-1 truncate">vs {e.short}</span><b className={cx('tabular-nums', o.pct > 25 ? 'text-red-700' : o.pct > 10 ? 'text-amber-700' : 'text-emerald-700')}>{o.pct.toFixed(1)}%</b></div>
-                {o.common.length > 0 && <div className="text-xs text-slate-500">Common: {o.common.map(c => c.stock).join(', ')}</div>}
+                <div className="flex text-sm"><span className="min-w-0 flex-1 truncate">vs {e.short}</span><b className={cx('tabular-nums', o.pct > 25 ? 'text-neg' : o.pct > 10 ? 'text-warn' : 'text-pos')}>{o.pct.toFixed(1)}%</b></div>
+                {o.common.length > 0 && <div className="text-xs text-muted">Common: {o.common.map(c => c.stock).join(', ')}</div>}
               </div>
             )) : <Empty>Add your existing funds in the goal wizard.</Empty>}
           </Card>
           <Card title="Policy exposure" icon={Landmark} right={scored && keys.length ? <Badge tone={scored.impact > 0.15 ? 'pos' : scored.impact < -0.15 ? 'neg' : 'neutral'}>{signed(scored.impact)} / 10</Badge> : null}>
             {keys.length ? (exposure.length ? (
-              <ul className="space-y-1">{exposure.slice(0, 6).map((h, i) => <li key={`${h.stock}-${i}`} className="flex gap-2 text-sm"><span className="min-w-0 flex-1 truncate">{h.stock}</span><span className="text-xs text-slate-500">{h.weight.toFixed(1)}%</span><b className={cx('w-12 text-right tabular-nums', signTone(h.c, 2))}>{signed(h.c, 2)}</b></li>)}</ul>
+              <ul className="space-y-1">{exposure.slice(0, 6).map((h, i) => <li key={`${h.stock}-${i}`} className="flex gap-2 text-sm"><span className="min-w-0 flex-1 truncate">{h.stock}</span><span className="text-xs text-muted">{h.weight.toFixed(1)}%</span><b className={cx('w-12 text-right tabular-nums', signTone(h.c, 2))}>{signed(h.c, 2)}</b></li>)}</ul>
             ) : <Empty>None of its top holdings sit in sectors these scenarios touch.</Empty>) : <Empty>Turn on scenarios in Policy Radar.</Empty>}
           </Card>
         </div></div>
@@ -1455,11 +1590,27 @@ function FundDrawer({ fund, scored, plan, existing, keys, onClose }: { fund: Fun
 }
 
 /* =============================== app =============================== */
+/** Keeps live histories for protected funds and the most recently synced others, up to MAX_EXTRA_HISTORIES. */
+function pruneCache(cache: NavCache, keep: Set<string>): NavCache {
+  const extra = Object.entries(cache).filter(([c]) => !keep.has(c));
+  if (extra.length <= MAX_EXTRA_HISTORIES) return cache;
+  const next = { ...cache };
+  for (const [c] of extra.sort((x, y) => x[1].syncedAt.localeCompare(y[1].syncedAt)).slice(0, extra.length - MAX_EXTRA_HISTORIES)) delete next[c];
+  return next;
+}
+const BUILTIN_CODES = new Set(SAMPLE_FUNDS.map(f => f.code));
+
 export default function App() {
-  const [profile, setProfileState] = useState<Profile>(() => ({ ...DEFAULT_PROFILE, ...store.get<Partial<Profile>>(KEY.profile, {}) }));
+  const [profile, setProfileState] = useState<Profile>(() => {
+    const saved = store.get<Partial<Profile>>(KEY.profile, {});
+    return { ...DEFAULT_PROFILE, ...saved, goal: GOALS.some(g => g.id === saved.goal) ? (saved.goal as GoalId) : DEFAULT_PROFILE.goal };
+  });
+  const [theme, setTheme] = useState<Theme>(() => (store.get<string>(KEY.theme, 'dark') === 'light' ? 'light' : 'dark'));
   const [customSeeds, setCustomSeeds] = useState<FundSeed[]>(() => store.get<FundSeed[]>(KEY.custom, []));
   const [navCache, setNavCache] = useState<NavCache>(() => store.get<NavCache>(KEY.cache, {}));
   const [uploads, setUploadsState] = useState<Uploads>(() => store.get<Uploads>(KEY.uploads, {}));
+  const [universe, setUniverse] = useState<UniverseFile | null>(null);
+  const [universeState, setUniverseState] = useState<'loading' | 'ready' | 'missing'>('loading');
   const ui = useMemo(() => store.get<{ tab?: TabId; plan?: Plan }>(KEY.ui, {}), []);
   const [tab, setTabState] = useState<TabId>(ui.tab || 'home');
   const [plan, setPlanState] = useState<Plan>(ui.plan || 'Direct');
@@ -1468,14 +1619,38 @@ export default function App() {
   const [wizardStep, setWizardStep] = useState(0);
   const [compare, setCompare] = useState<string[]>([]);
   const [toast, setToast] = useState('');
+  const [searchKey, setSearchKey] = useState(0);
+  const [loadingCodes, setLoadingCodes] = useState<string[]>([]);
   const [online, setOnline] = useState<boolean>(() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
   const [sync, setSync] = useState<SyncState>(() => ({ state: 'idle', done: 0, total: 0, lastSync: store.get<string | null>(KEY.sync, null), message: '' }));
   const syncing = useRef(false);
   const cacheRef = useRef(navCache);
   cacheRef.current = navCache;
+  const inflight = useRef(new Set<string>());
+  const protectRef = useRef(new Set<string>());
   const exitArmed = useRef(0);
+  const autoSynced = useRef(false);
 
-  const seeds = useMemo(() => [...SAMPLE_FUNDS, ...customSeeds.filter(c => !SAMPLE_FUNDS.some(s => s.code === c.code))], [customSeeds]);
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', theme === 'dark');
+    root.style.colorScheme = theme;
+    store.set(KEY.theme, theme);
+  }, [theme]);
+  useEffect(() => {
+    let cancelled = false;
+    fetch('./universe.json')
+      .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((u: UniverseFile) => { if (cancelled) return; if (u && Array.isArray(u.rows) && u.rows.length) { setUniverse(u); setUniverseState('ready'); } else setUniverseState('missing'); })
+      .catch(() => { if (!cancelled) setUniverseState('missing'); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const seeds = useMemo(() => {
+    const custom = customSeeds.filter(c => !BUILTIN_CODES.has(c.code)).map(c => ({ ...c, origin: 'added' as const }));
+    const skip = new Set([...BUILTIN_CODES, ...custom.map(c => c.code)]);
+    return [...SAMPLE_FUNDS.map(f => ({ ...f, origin: 'builtin' as const, eligible: true })), ...custom, ...(universe ? seedsFromUniverse(universe, skip) : [])];
+  }, [customSeeds, universe]);
   const funds = useMemo(() => assembleFunds(seeds, navCache, uploads), [seeds, navCache, uploads]);
   const basket = useMemo(() => buildBasket(funds, profile, plan), [funds, profile, plan]);
   const scoredMap = useMemo(() => Object.fromEntries(basket.scored.map(s => [s.fund.code, s])) as Record<string, Scored>, [basket]);
@@ -1485,6 +1660,11 @@ export default function App() {
     for (const c of codes) { const h = navCache[c].h; const lastTok = h.slice(h.lastIndexOf(' ') + 1); const d = Number(lastTok.split(':')[0]); if (isNum(d)) { const iso = isoOf(d); if (!newest || iso > newest) newest = iso; } }
     return { funds: codes.length, newest };
   }, [navCache]);
+  const universeInfo = useMemo<UniverseInfo | null>(() => universe ? {
+    schemes: universe.rows.length, amcs: universe.amcs.length, withMetrics: universe.rows.filter(r => r[8]).length, asOf: universe.asOf, builtAt: universe.builtAt
+  } : null, [universe]);
+  const pickCodes = basket.picks.flatMap(p => [p.fund.code, p.runnerUp ? p.runnerUp.fund.code : '']).filter(Boolean);
+  protectRef.current = new Set([...BUILTIN_CODES, ...customSeeds.map(c => c.code), ...profile.existing, ...pickCodes]);
 
   const showToast = useCallback((msg: string) => { setToast(msg); window.setTimeout(() => setToast(t => (t === msg ? '' : t)), 2200); }, []);
   const setProfile = (p: Profile) => { setProfileState(p); store.set(KEY.profile, p); };
@@ -1494,6 +1674,33 @@ export default function App() {
   const pushOverlay = (o: Overlay) => setOverlays(s => [...s, o]);
   const popOverlay = () => setOverlays(s => s.slice(0, -1));
   const openFund = (code: string) => pushOverlay({ type: 'fund', code });
+  const openWizard = () => { setWizardStep(0); if (!overlays.some(o => o.type === 'wizard')) pushOverlay({ type: 'wizard' }); };
+  const openSearch = () => { setTab('screener'); setSearchKey(k => k + 1); };
+  const saveCache = (next: NavCache) => { cacheRef.current = next; setNavCache(next); if (!store.set(KEY.cache, next)) showToast('Phone storage is full – live NAVs kept for this session only.'); };
+
+  /* ---- live NAV history for funds outside the built-in set: opened funds and current picks ---- */
+  const ensureLive = useCallback(async (codes: string[]) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const want = [...new Set(codes)].filter(c => c && !cacheRef.current[c] && !inflight.current.has(c));
+    if (!want.length) return;
+    want.forEach(c => inflight.current.add(c));
+    setLoadingCodes([...inflight.current]);
+    const today = todayDay(), fresh: NavCache = {};
+    await runPool(want, 4, async code => {
+      try {
+        const { points } = await withRetry(() => fetchNav(code, today - HISTORY_DAYS, today), 2);
+        if (points.length > 20) fresh[code] = { h: mergePoints(undefined, points), syncedAt: new Date().toISOString() };
+      } catch { /* keeps the snapshot figures */ }
+    });
+    want.forEach(c => inflight.current.delete(c));
+    setLoadingCodes([...inflight.current]);
+    if (Object.keys(fresh).length) {
+      const next = pruneCache({ ...cacheRef.current, ...fresh }, protectRef.current);
+      cacheRef.current = next;
+      setNavCache(next);
+      store.set(KEY.cache, next);
+    }
+  }, []);
 
   /* ---- live NAV sync with per-fund isolation, retries and offline fallback ---- */
   const runSync = useCallback(async (reason: 'auto' | 'manual') => {
@@ -1504,7 +1711,8 @@ export default function App() {
       return;
     }
     syncing.current = true;
-    const codes = seeds.map(s => s.code);
+    const codes = [...new Set([...BUILTIN_CODES, ...customSeeds.map(c => c.code), ...Object.keys(cacheRef.current)])];
+    const nameOf = (c: string) => seeds.find(x => x.code === c)?.short || c;
     setSync(s => ({ ...s, state: 'syncing', done: 0, total: codes.length, message: '' }));
     const today = todayDay(), next: NavCache = { ...cacheRef.current }, failed: string[] = [];
     let ok = 0;
@@ -1519,30 +1727,42 @@ export default function App() {
       } catch { failed.push(code); }
       setSync(s => ({ ...s, done: s.done + 1 }));
     });
-    const saved = store.set(KEY.cache, next);
-    setNavCache(next);
+    const pruned = pruneCache(next, protectRef.current);
+    const saved = store.set(KEY.cache, pruned);
+    cacheRef.current = pruned;
+    setNavCache(pruned);
     const now = new Date().toISOString();
     if (ok > 0) store.set(KEY.sync, now);
-    const names = failed.map(c => seeds.find(s => s.code === c)?.short || c);
+    const names = failed.slice(0, 4).map(nameOf).join(', ') + (failed.length > 4 ? ` and ${failed.length - 4} more` : '');
     setSync(s => ({
       ...s, done: s.total, lastSync: ok > 0 ? now : s.lastSync,
       state: ok === 0 ? 'offline' : failed.length ? 'partial' : 'live',
-      message: ok === 0 ? 'Could not reach MFapi.in – showing the last saved NAVs.' : failed.length ? `Updated ${ok} funds; kept saved data for ${names.join(', ')}.` : `Updated all ${ok} funds.${saved ? '' : ' Phone storage is full, so history was not saved.'}`
+      message: ok === 0 ? 'Could not reach MFapi.in – showing the last saved NAVs.' : failed.length ? `Updated ${ok} funds; kept saved data for ${names}.` : `Updated all ${ok} funds.${saved ? '' : ' Phone storage is full, so history was not saved.'}`
     }));
     if (reason === 'manual') showToast(ok === 0 ? 'Sync failed – using saved NAVs' : 'NAVs updated');
     syncing.current = false;
-  }, [seeds, showToast]);
+  }, [seeds, customSeeds, showToast]);
 
   useEffect(() => {
+    if (universeState === 'loading' || autoSynced.current) return;
+    autoSynced.current = true;
     const stale = !sync.lastSync || Date.now() - Date.parse(sync.lastSync) > STALE_MS;
     if (stale) void runSync('auto');
+    // runs once, after the fund universe has loaded; later syncs come from app resume, reconnecting or the Sync button
+  }, [universeState, runSync, sync.lastSync]);
+  useEffect(() => {
     const goOnline = () => { setOnline(true); void runSync('auto'); };
     const goOffline = () => { setOnline(false); setSync(s => ({ ...s, state: s.state === 'syncing' ? s.state : 'offline' })); };
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
     return () => { window.removeEventListener('online', goOnline); window.removeEventListener('offline', goOffline); };
-    // runs once on launch; later syncs come from app resume, reconnecting or the Sync button
-  }, []);
+  }, [runSync]);
+  const pickKey = pickCodes.join(',');
+  useEffect(() => {
+    if (universeState === 'loading' || !pickKey) return;
+    const t = window.setTimeout(() => void ensureLive(pickKey.split(',')), 1500);
+    return () => window.clearTimeout(t);
+  }, [pickKey, universeState, ensureLive]);
 
   /* ---- native polish: dark status bar, hardware back button, resume sync ---- */
   useEffect(() => {
@@ -1599,63 +1819,73 @@ export default function App() {
     const seed = seedFromMeta(code, meta);
     const nextSeeds = [...customSeeds.filter(s => s.code !== code), seed];
     setCustomSeeds(nextSeeds); store.set(KEY.custom, nextSeeds);
-    const nextCache = { ...cacheRef.current, [code]: { h: mergePoints(undefined, points), syncedAt: new Date().toISOString() } };
-    setNavCache(nextCache); store.set(KEY.cache, nextCache);
+    saveCache({ ...cacheRef.current, [code]: { h: mergePoints(undefined, points), syncedAt: new Date().toISOString() } });
     setOverlays(s => [...s.slice(0, -1), { type: 'fund', code }]);
     showToast(`${seed.short} added`);
   };
   const removeCustom = (code: string) => {
     const nextSeeds = customSeeds.filter(s => s.code !== code);
     setCustomSeeds(nextSeeds); store.set(KEY.custom, nextSeeds);
-    const nextCache = { ...navCache }; delete nextCache[code]; setNavCache(nextCache); store.set(KEY.cache, nextCache);
+    const nextCache = { ...navCache }; delete nextCache[code]; saveCache(nextCache);
     setCompare(c => c.filter(x => x !== code));
     if (profile.existing.includes(code)) setProfile({ ...profile, existing: profile.existing.filter(c => c !== code) });
   };
-  const clearCache = () => { setNavCache({}); store.del(KEY.cache); store.del(KEY.sync); setSync(s => ({ ...s, state: 'idle', lastSync: null, message: 'Cache cleared – using built-in NAVs until the next sync.' })); };
+  const clearCache = () => { cacheRef.current = {}; setNavCache({}); store.del(KEY.cache); store.del(KEY.sync); setSync(s => ({ ...s, state: 'idle', lastSync: null, message: 'Cache cleared – using built-in NAVs until the next sync.' })); };
 
   const top = overlays[overlays.length - 1];
   const drawerFund = top && top.type === 'fund' ? funds.find(f => f.code === top.code) : undefined;
-  const syncPill = sync.state === 'syncing' ? <Badge tone="info" icon={RefreshCw}>Syncing {sync.done}/{sync.total}</Badge>
-    : sync.state === 'live' ? <Badge tone="pos" icon={Wifi}>Live · {fmtShort(cacheInfo.newest || SAMPLE_NAV_DATE)}</Badge>
-      : sync.state === 'partial' ? <Badge tone="warn" icon={Wifi}>Partly live</Badge>
-        : !online || sync.state === 'offline' ? <Badge tone="warn" icon={WifiOff}>Offline · {fmtShort(cacheInfo.newest || SAMPLE_NAV_DATE)}</Badge>
-          : <Badge tone="neutral" icon={Database}>{cacheInfo.newest ? `Saved · ${fmtShort(cacheInfo.newest)}` : `Built-in · ${fmtShort(SAMPLE_NAV_DATE)}`}</Badge>;
+  const drawerCode = drawerFund ? drawerFund.code : '';
+  useEffect(() => { if (drawerCode) void ensureLive([drawerCode]); }, [drawerCode, ensureLive]);
+  const dataDate = cacheInfo.newest || universe?.asOf || SAMPLE_NAV_DATE;
+  const offline = !online || sync.state === 'offline';
+  const syncDot = sync.state === 'syncing' ? 'animate-pulse bg-sky-400' : sync.state === 'live' ? 'bg-emerald-400' : offline || sync.state === 'partial' ? 'bg-amber-400' : 'bg-slate-500';
+  const syncText = sync.state === 'syncing' ? `Syncing ${sync.done}/${sync.total}` : sync.state === 'live' ? `Live · ${fmtShort(dataDate)}` : sync.state === 'partial' ? `Partly live · ${fmtShort(dataDate)}`
+    : offline ? `Offline · ${fmtShort(dataDate)}` : cacheInfo.newest ? `Saved · ${fmtShort(dataDate)}` : `Snapshot · ${fmtShort(dataDate)}`;
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900">
-      <header className="pt-safe sticky top-0 z-30 bg-[#090D16] text-white shadow">
-        <div className="mx-auto flex h-14 max-w-3xl items-center gap-2.5 px-4">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600"><Activity size={18} aria-hidden="true" /></div>
-          <div className="min-w-0 flex-1"><div className="truncate text-base font-bold leading-tight">MF Pulse India</div><div className="truncate text-[11px] text-slate-400">{TABS.find(t => t.id === tab)?.label}</div></div>
-          <button type="button" onClick={() => void runSync('manual')} className="shrink-0" aria-label="Sync NAVs now">{syncPill}</button>
-        </div>
-      </header>
-      <main className="mx-auto max-w-3xl px-4 pb-32 pt-4">
-        {tab === 'home' && <HomeTab profile={profile} basket={basket} plan={plan} onEdit={() => { setWizardStep(0); pushOverlay({ type: 'wizard' }); }} onOpen={openFund} />}
-        {tab === 'screener' && <ScreenerTab funds={funds} scoredMap={scoredMap} plan={plan} setPlan={setPlan} compare={compare.filter(c => funds.some(f => f.code === c))} setCompare={setCompare} onOpen={openFund} onCompare={() => pushOverlay({ type: 'compare' })} onAdd={() => pushOverlay({ type: 'addFund' })} />}
-        {tab === 'radar' && <RadarTab funds={funds} profile={profile} setPolicies={p => setProfile({ ...profile, policies: p })} onOpen={openFund} />}
-        {tab === 'data' && <DataTab funds={funds} uploads={uploads} setUploads={setUploads} sync={sync} onSync={() => void runSync('manual')} cacheInfo={cacheInfo} onClearCache={clearCache} customCodes={customSeeds.map(s => s.code)} onRemoveCustom={removeCustom} />}
-        <p className="mt-6 text-center text-[11px] text-slate-400">For personal research, not investment advice. Mutual fund investments are subject to market risks.</p>
-      </main>
-      <nav className="pb-safe fixed inset-x-0 bottom-0 z-30 bg-[#090D16]" aria-label="Main">
-        <div className="mx-auto flex max-w-3xl">
-          {TABS.map(t => (
-            <button key={t.id} type="button" onClick={() => setTab(t.id)} aria-current={tab === t.id ? 'page' : undefined}
-              className={cx('flex flex-1 flex-col items-center gap-0.5 py-2.5 text-[11px] font-semibold', tab === t.id ? 'text-white' : 'text-slate-400')}>
-              <t.icon size={20} aria-hidden="true" className={tab === t.id ? 'text-blue-400' : ''} />{t.label}
-            </button>
-          ))}
-        </div>
-      </nav>
-      {overlays.map((o, i) => {
-        if (o.type === 'wizard') return <Wizard key={`w${i}`} profile={profile} funds={funds} step={wizardStep} setStep={setWizardStep} onClose={() => { popOverlay(); setWizardStep(0); }} onSave={p => { setProfile(p); popOverlay(); setWizardStep(0); setTab('home'); showToast('Goal saved – basket updated'); }} />;
-        if (o.type === 'compare') return <CompareSheet key={`c${i}`} funds={compare.map(c => funds.find(f => f.code === c)).filter((f): f is Fund => !!f)} scoredMap={scoredMap} plan={plan} onClose={popOverlay} onOpen={openFund} />;
-        if (o.type === 'addFund') return <AddFundSheet key={`a${i}`} onClose={popOverlay} onAdd={addCustomFund} existingCodes={funds.map(f => f.code)} />;
-        return null;
-      })}
-      {drawerFund && <FundDrawer key={drawerFund.code} fund={drawerFund} scored={scoredMap[drawerFund.code]} plan={plan} existing={basket.existing} keys={basket.keys} onClose={popOverlay} />}
-      {toast && <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[60] flex justify-center px-4"><div className="rounded-full bg-slate-900 px-4 py-2 text-sm text-white shadow-lg">{toast}</div></div>}
-    </div>
+    <ChartCtx.Provider value={CHART[theme]}>
+      <div className="min-h-screen bg-bg text-ink">
+        <header className="pt-safe sticky top-0 z-30 border-b border-white/5 bg-[#090D16] text-white">
+          <div className="mx-auto flex h-16 max-w-3xl items-center gap-3 px-4">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-300 to-emerald-500 text-[#042f24] shadow-lg shadow-emerald-500/20"><TrendingUp size={20} strokeWidth={2.6} aria-hidden="true" /></div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2"><span className="truncate text-lg font-extrabold leading-tight tracking-tight">MF Pulse</span><span className="rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2 py-px text-[10px] font-bold tracking-widest text-emerald-300">INDIA</span></div>
+              <button type="button" onClick={() => void runSync('manual')} aria-label="Sync NAVs now" className="flex max-w-full items-center gap-1.5 text-[11px] text-gray-400"><span className={cx('inline-block h-1.5 w-1.5 shrink-0 rounded-full', syncDot)} /><span className="truncate">{syncText}</span></button>
+            </div>
+            <div className="flex shrink-0 items-center gap-1 rounded-2xl border border-white/10 bg-card/5 p-1">
+              <button type="button" onClick={openWizard} aria-label="Goal & criteria" className="rounded-xl bg-emerald-500 p-2 text-[#042f24]"><Target size={18} aria-hidden="true" /></button>
+              <button type="button" onClick={openSearch} aria-label="Search all funds" className="rounded-xl p-2 text-gray-300 active:bg-card/10"><Search size={18} aria-hidden="true" /></button>
+            </div>
+            <button type="button" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              className="shrink-0 rounded-2xl border border-white/10 bg-card/5 p-2.5 text-amber-300 active:bg-card/10">{theme === 'dark' ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}</button>
+          </div>
+        </header>
+        <main className="mx-auto max-w-3xl px-4 pb-32 pt-4">
+          {tab === 'home' && <HomeTab profile={profile} basket={basket} plan={plan} onEdit={openWizard} onOpen={openFund} />}
+          {tab === 'screener' && <ScreenerTab funds={funds} scoredMap={scoredMap} plan={plan} setPlan={setPlan} compare={compare.filter(c => funds.some(f => f.code === c))} setCompare={setCompare} onOpen={openFund} onCompare={() => pushOverlay({ type: 'compare' })} onAdd={() => pushOverlay({ type: 'addFund' })} focusKey={searchKey} asOf={universe ? universe.asOf : null} />}
+          {tab === 'radar' && <RadarTab funds={funds} profile={profile} setPolicies={p => setProfile({ ...profile, policies: p })} onOpen={openFund} />}
+          {tab === 'data' && <DataTab funds={funds} uploads={uploads} setUploads={setUploads} sync={sync} onSync={() => void runSync('manual')} cacheInfo={cacheInfo} onClearCache={clearCache} customCodes={customSeeds.map(s => s.code)} onRemoveCustom={removeCustom} universe={universeInfo} />}
+          <p className="mt-6 text-center text-[11px] text-faint">For personal research, not investment advice. Mutual fund investments are subject to market risks.</p>
+        </main>
+        <nav className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-white/5 bg-[#090D16]" aria-label="Main">
+          <div className="mx-auto flex max-w-3xl">
+            {TABS.map(t => (
+              <button key={t.id} type="button" onClick={() => setTab(t.id)} aria-current={tab === t.id ? 'page' : undefined}
+                className={cx('flex flex-1 flex-col items-center gap-0.5 py-2.5 text-[11px] font-semibold', tab === t.id ? 'text-white' : 'text-gray-400')}>
+                <t.icon size={20} aria-hidden="true" className={tab === t.id ? 'text-emerald-400' : ''} />{t.label}
+              </button>
+            ))}
+          </div>
+        </nav>
+        {overlays.map((o, i) => {
+          if (o.type === 'wizard') return <Wizard key={`w${i}`} profile={profile} funds={funds} step={wizardStep} setStep={setWizardStep} onClose={() => { popOverlay(); setWizardStep(0); }} onSave={p => { setProfile(p); popOverlay(); setWizardStep(0); setTab('home'); showToast('Blueprint saved – basket updated'); }} />;
+          if (o.type === 'compare') return <CompareSheet key={`c${i}`} funds={compare.map(c => funds.find(f => f.code === c)).filter((f): f is Fund => !!f)} scoredMap={scoredMap} plan={plan} onClose={popOverlay} onOpen={openFund} />;
+          if (o.type === 'addFund') return <AddFundSheet key={`a${i}`} onClose={popOverlay} onAdd={addCustomFund} existingCodes={funds.map(f => f.code)} />;
+          return null;
+        })}
+        {drawerFund && <FundDrawer key={drawerFund.code} fund={drawerFund} scored={scoredMap[drawerFund.code]} plan={plan} existing={basket.existing} keys={basket.keys} loading={loadingCodes.includes(drawerFund.code)} onClose={popOverlay} />}
+        {toast && <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[60] flex justify-center px-4"><div className="rounded-full border border-white/10 bg-[#0B1220] px-4 py-2 text-sm text-white shadow-lg">{toast}</div></div>}
+      </div>
+    </ChartCtx.Provider>
   );
 }
-

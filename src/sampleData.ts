@@ -20,6 +20,9 @@ export interface FundSeed {
   origin?: 'builtin' | 'universe' | 'added';
   /** date of the snapshot metrics (universe funds) */
   asOf?: string;
+  /** latest NAV and its date from the universe snapshot, shown until live history loads */
+  snapNav?: number | null;
+  snapDate?: string;
 }
 export interface PolicyDef { label: string; group: 'domestic' | 'global'; sectors: Record<string, number>; cap?: { large?: number; mid?: number; small?: number }; blurb: string }
 export interface Headline { source: string; published: string; title: string; url: string; policyKey: string | null }

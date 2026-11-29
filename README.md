@@ -4,16 +4,21 @@ Personal Indian mutual fund advisor packaged as an Android app with Vite, React,
 
 ## What the app does
 
-- **Goal and criteria wizard (3 steps).** Set your goal, target, horizon, SIP, lumpsum, funds you already hold, risk profile, maximum expense ratio, preferred AMCs and policy view. Everything is saved on the phone.
+- **Every AMC.** Each build bundles all open-ended Direct Growth schemes from every AMC on AMFI (about 1,800 schemes from 55 fund houses), with returns, Sharpe, Sortino, alpha, drawdown and technicals computed from 5 years of MFapi.in NAVs. The basket and the screener rank all of them.
+- **Goal blueprint (3 steps: Purpose → Target & Timeline → Guardrails & Policy).**
+  - 9 purposes: wealth creation, home down payment, child's education, retirement, car / travel, emergency fund, tax saving (ELSS), regular income (SWP) and short-term parking. Emergency, tax saving, SWP and parking get their own basket recipes.
+  - Target, horizon, SIP, lumpsum and funds you already hold (search any AMC's scheme).
+  - Guardrails: risk profile, **maximum drawdown** (10/20/30/40% or no limit), maximum expense ratio, preferred AMCs and your policy view. Everything is saved on the phone.
+- **Dark and light themes** (sun / moon button in the header); dark by default.
 - **Live NAV sync from [MFapi.in](https://www.mfapi.in/) (AMFI data).**
   - Syncs on launch and on resume when the data is more than 6 hours old, keeping 5 years of history.
   - Every metric is computed on the phone: CAGR, rolling returns, Sharpe, Sortino, alpha, beta, drawdown, 50/200-DMA and RSI(14).
   - Retries and timeouts protect each fund separately. When offline, the app falls back to the last good data, or to the built-in snapshot (NAVs to 27 Nov 2026).
 - **100-point recommendation engine.** Fundamentals 35 + Policy fit 25 + Technical entry 20 + Low overlap 20. It builds a category basket for your risk profile, with the ₹ SIP and lumpsum split, entry signal, three reasons and runner-up.
 - **All-AMC screener.**
-  - Filters by category, AMC and riskometer, with a Direct/Regular switch and sorting.
+  - Search plus filters by category, AMC, scheme type and riskometer, with a Direct/Regular switch, sorting and paging.
   - Compare up to 3 funds side by side.
-  - **Add any fund** searches every AMFI scheme on MFapi.in.
+  - **Other plan / new fund** searches MFapi.in for Regular plans or schemes launched after the build.
 - **Domestic and foreign Policy Radar.**
   - Ten scenario toggles: RBI, Budget, SEBI, LTCG, US tariffs, Fed, Brent and USD/INR.
   - A sector radar from −10 to +10, a Policy Impact Score for every fund, and the most exposed stocks.
@@ -58,6 +63,7 @@ Each build is also published under the repository's **Releases** as `MF-Pulse-In
 | Launcher icon, round icon, adaptive icon, splash | `android-assets/res`, copied by the patch script |
 
 - **Capacitor 6 is pinned on purpose.** Capacitor 7 and 8 need JDK 21, and this project builds with Java 17 (Temurin).
+- **Fund universe.** `scripts/build-universe.mjs` runs during the build: it downloads AMFI's `NAVAll.txt`, fetches each scheme's NAV history from MFapi.in and computes its metrics with `src/engine.ts` (the same code the app uses), writing `public/universe.json`. It adds about 6 minutes and never fails the build: without network access the APK ships with the 18 built-in funds. The **Fund universe data** workflow runs the same step on its own.
 - **`android/` is generated in CI** by `npx cap add android` when it is not committed. `scripts/patch-android.mjs` then applies the settings above; it is safe to run repeatedly.
 - **Signing.** `android-assets/debug.keystore` is a debug-only key (password `android`). The patch script points debug builds at it, so every CI build is signed the same way and updates install in place. Keep the repository private. Delete that file if you would rather have a fresh key on each build.
 - **Lockfile.** The workflow runs `npm ci` once `package-lock.json` exists, and `npm install` until then. To pin exact versions, run `npm install` locally and commit `package-lock.json`.
@@ -100,6 +106,7 @@ npm run android:open
 ## Data sources
 
 - **Live NAVs:** MFapi.in (AMFI).
+- **All-AMC scheme list:** AMFI `NAVAll.txt` (portal.amfiindia.com), refreshed at every build.
 - **Built-in snapshot:**
   - NAVs to 27 Nov 2026.
   - Factsheet fields (AUM, expense ratio, riskometer, holdings, sector and market-cap mix) from INDmoney and Groww fund pages, Nov 2026.

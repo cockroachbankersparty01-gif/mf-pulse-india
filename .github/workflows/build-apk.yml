@@ -37,6 +37,8 @@ jobs:
         run: |
           # npm ci needs package-lock.json; until one is committed, fall back to npm install.
           if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+          # All-AMC fund list with metrics, bundled into the app (best effort: the build continues without it)
+          node scripts/build-universe.mjs || echo "::warning::Fund universe step failed; the app ships with its built-in funds only."
           npm run build
 
       - name: Add the Android platform (first build only)

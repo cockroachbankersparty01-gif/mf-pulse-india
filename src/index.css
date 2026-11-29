@@ -2,9 +2,46 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Theme tokens (RGB channels) used by tailwind.config.js: light by default, dark under html.dark */
 :root {
+  --bg: 241 245 249;
+  --card: 255 255 255;
+  --card2: 248 250 252;
+  --line: 226 232 240;
+  --line2: 241 245 249;
+  --ink: 15 23 42;
+  --ink2: 51 65 85;
+  --muted: 100 116 139;
+  --faint: 148 163 184;
+  --accent: 16 185 129;
+  --accent-ink: 3 40 29;
+  --accent-text: 4 120 87;
+  --pos: 4 120 87;
+  --neg: 200 30 30;
+  --warn: 161 98 7;
+  --info: 29 78 216;
   color-scheme: light;
   -webkit-tap-highlight-color: transparent;
+}
+
+.dark {
+  --bg: 8 12 22;
+  --card: 14 22 38;
+  --card2: 19 29 48;
+  --line: 32 44 66;
+  --line2: 24 34 54;
+  --ink: 241 245 249;
+  --ink2: 203 213 225;
+  --muted: 148 163 184;
+  --faint: 100 116 139;
+  --accent: 16 185 129;
+  --accent-ink: 3 40 29;
+  --accent-text: 52 211 153;
+  --pos: 52 211 153;
+  --neg: 248 113 113;
+  --warn: 251 191 36;
+  --info: 96 165 250;
+  color-scheme: dark;
 }
 
 /* Dark behind the app so overscroll and the gap under the status bar match #090D16. */

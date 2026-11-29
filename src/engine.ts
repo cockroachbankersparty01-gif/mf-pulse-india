@@ -158,7 +158,8 @@ export function classifyScheme(categoryText: string, name: string): SchemeClass 
   if (/index|etf|fund of funds|fof/.test(all)) {
     if (/etf|fof|fund of funds/.test(s) || /\betf\b/.test(n)) return { bucket: 'Other', eligible: false, sub };
     const broad = !FACTOR.test(n);
-    if (broad && /\b(nifty\s*50|sensex|nifty\s*100|bse\s*100|nifty\s*next\s*50)\b/.test(n)) return { bucket: 'Large Cap', eligible: true, sub };
+    if (broad && /next\s*50/.test(n)) return { bucket: 'Large Cap', eligible: false, sub };
+    if (broad && /\b(nifty\s*50|sensex|nifty\s*100|bse\s*100)\b/.test(n)) return { bucket: 'Large Cap', eligible: true, sub };
     if (broad && /midcap\s*(100|150)|mid\s*cap\s*(100|150)/.test(n)) return { bucket: 'Mid Cap', eligible: true, sub };
     if (broad && /smallcap\s*(100|250)|small\s*cap\s*(100|250)/.test(n)) return { bucket: 'Small Cap', eligible: true, sub };
     if (broad && /nifty\s*500|total market|large\s*mid\s*cap\s*250|largemidcap\s*250|multicap/.test(n)) return { bucket: 'Flexi Cap', eligible: true, sub };
@@ -183,9 +184,18 @@ const SHORT_PREFIX: Array<[RegExp, string]> = [
 ];
 /** Short display name: drops plan/option suffixes and " Fund", abbreviates long AMC prefixes. */
 export function shortName(name: string): string {
-  let s = name.replace(/\s*[-–(]\s*(direct|regular)\b.*$/i, '').replace(/\s*-\s*growth.*$/i, '').replace(/\s+(fund|scheme)\s*$/i, '').replace(/\s+/g, ' ').trim();
+  let s = name.replace(/\s*\((formerly|erstwhile|earlier)[^)]*\)?/gi, '').replace(/\s*[-–(]\s*(direct|regular)\b.*$/i, '').replace(/\s*-\s*growth.*$/i, '').replace(/\s+(fund|scheme)\s*$/i, '').replace(/\s+/g, ' ').trim();
   for (const [re, abbr] of SHORT_PREFIX) if (re.test(s)) { s = s.replace(re, abbr); break; }
   return s || name;
+}
+
+/** Rebuilds the AMFI-style category text for a universe row, so the current rules can re-classify it. */
+export function kindFor(bucket: Category, sub: string): string {
+  if (/index|etf|fof|fund of funds/i.test(sub)) return 'Other Scheme';
+  if (bucket === 'Hybrid') return 'Hybrid Scheme';
+  if (bucket === 'Debt') return 'Debt Scheme';
+  if (bucket === 'Other') return 'Other Scheme';
+  return 'Equity Scheme';
 }
 
 /** Typical modified duration (years) by debt sub-category, used for the rate-sensitivity part of policy scoring. */
