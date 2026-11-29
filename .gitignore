@@ -10,3 +10,6 @@ android/build/
 android/app/build/
 android/local.properties
 android/capacitor-cordova-android-plugins/build/
+
+# Generated during the CI build by scripts/build-universe.mjs
+public/universe.json

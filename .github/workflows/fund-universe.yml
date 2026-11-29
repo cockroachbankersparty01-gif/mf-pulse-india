@@ -1,0 +1,42 @@
+name: Fund universe data
+
+# Builds the all-AMC fund list with metrics (same step the APK build runs) and publishes
+# universe.json on the "fund-universe" pre-release. Run it from the Actions tab whenever you like.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  universe:
+    name: Build universe.json
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+
+      - name: Build the all-AMC fund universe
+        run: node scripts/build-universe.mjs
+
+      - name: Publish universe.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -s public/universe.json
+          if gh release view fund-universe > /dev/null 2>&1; then
+            gh release upload fund-universe public/universe.json --clobber
+          else
+            gh release create fund-universe public/universe.json --prerelease --latest=false \
+              --title "Fund universe data" \
+              --notes "Every AMC's open-ended Direct Growth schemes with metrics, built by scripts/build-universe.mjs."
+          fi
