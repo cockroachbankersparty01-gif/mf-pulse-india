@@ -137,7 +137,9 @@ export function classifyScheme(categoryText: string, name: string): SchemeClass 
   const inner = categoryText.replace(/^[^(]*schemes?\s*\(/i, '').replace(/\)\s*$/, '').trim();
   const parts = inner.split(/\s+-\s+/);
   const kind = (parts.length > 1 ? parts[0] : '').toLowerCase();
-  const sub = (parts.length > 1 ? parts.slice(1).join(' - ') : inner).trim() || 'Other';
+  let sub = (parts.length > 1 ? parts.slice(1).join(' - ') : inner).trim() || 'Other';
+  // newer AMFI headers read "Index Funds - Equity Funds" / "Index Funds - Debt Funds"
+  if (/index/.test(kind) && /^(equity|debt|other)\s+funds?$/i.test(sub)) sub = `Index Funds (${sub.replace(/\s+funds?$/i, '')})`;
   const s = sub.toLowerCase(), n = name.toLowerCase(), all = `${kind} ${s}`;
   if (/equity/.test(kind) || (!kind && /cap fund|elss|focused|thematic|sectoral|value fund|contra|dividend yield/.test(s))) {
     if (/elss|tax/.test(s)) return { bucket: 'Flexi Cap', eligible: false, sub };
@@ -151,7 +153,7 @@ export function classifyScheme(categoryText: string, name: string): SchemeClass 
   }
   if (/hybrid/.test(all)) return { bucket: 'Hybrid', eligible: /balanced advantage|dynamic asset|aggressive|multi asset/.test(s), sub };
   if (/debt/.test(kind) || /liquid|overnight|money market|duration|gilt|corporate bond|credit risk|banking and psu|floater|dynamic bond/.test(s)) {
-    return { bucket: 'Debt', eligible: /liquid|money market|corporate bond|banking and psu|gilt|short duration|dynamic bond/.test(s) && !/10 year constant/.test(s), sub };
+    return { bucket: 'Debt', eligible: /liquid|money market|corporate bond|banking and psu|gilt|short duration|short term|dynamic bond|dynamic term/.test(s) && !/10.year constant|ultra/.test(s), sub };
   }
   if (/index|etf|fund of funds|fof/.test(all)) {
     if (/etf|fof|fund of funds/.test(s) || /\betf\b/.test(n)) return { bucket: 'Other', eligible: false, sub };

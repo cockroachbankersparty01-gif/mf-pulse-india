@@ -17,7 +17,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(root, 'public', 'universe.json');
 const AMFI_URLS = process.env.AMFI_URL ? [process.env.AMFI_URL] : ['https://portal.amfiindia.com/spages/NAVAll.txt', 'https://www.amfiindia.com/spages/NAVAll.txt'];
 const MFAPI = (process.env.MFAPI_BASE || 'https://api.mfapi.in').replace(/\/$/, '');
-const CONCURRENCY = Number(process.env.UNIVERSE_CONCURRENCY || 10);
+const CONCURRENCY = Number(process.env.UNIVERSE_CONCURRENCY || 6);
 const DEADLINE = Date.now() + Number(process.env.UNIVERSE_MINUTES || 9) * 60_000;
 const BENCHMARK = '120716'; // UTI Nifty 50 Index Fund – Direct Growth
 const HISTORY_DAYS = 5 * 365 + 30;
@@ -36,10 +36,10 @@ async function fetchWithTimeout(url, ms) {
     clearTimeout(timer);
   }
 }
-async function withRetry(fn, attempts = 3) {
+async function withRetry(fn, attempts = 4) {
   let last;
   for (let i = 0; i < attempts; i++) {
-    try { return await fn(); } catch (e) { last = e; if (i < attempts - 1) await sleep(800 * 2 ** i); }
+    try { return await fn(); } catch (e) { last = e; if (i < attempts - 1) await sleep(1000 * 2 ** i + Math.random() * 400); }
   }
   throw last;
 }
@@ -108,28 +108,42 @@ try {
 }
 
 const results = new Map();
-let done = 0, failed = 0, timedOut = 0, next = 0;
-const queue = schemes;
-const lanes = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
-  while (next < queue.length) {
-    const s = queue[next++];
-    if (Date.now() > DEADLINE) { timedOut++; continue; }
-    try {
-      const pts = await history(s.code);
-      if (pts.length >= 30) {
-        const isDebt = s.cls.bucket === 'Debt';
-        const { m, t } = E.computeLive(pts, bench, isDebt, isDebt && E.isLiquidLike(`${s.cls.sub} ${s.name}`));
-        const last = pts[pts.length - 1];
-        results.set(s.code, { m: E.packMetrics(m), t: E.packTech(t), nav: last[1], date: E.isoOf(last[0]) });
+const errors = new Map();
+let short = 0, timedOut = 0;
+async function runPass(list, lanesCount, label) {
+  let next = 0, done = 0;
+  const failedNow = [];
+  const lanes = Array.from({ length: Math.min(lanesCount, list.length) }, async () => {
+    while (next < list.length) {
+      const s = list[next++];
+      if (Date.now() > DEADLINE) { timedOut++; continue; }
+      try {
+        const pts = await history(s.code);
+        if (pts.length >= 30) {
+          const isDebt = s.cls.bucket === 'Debt';
+          const { m, t } = E.computeLive(pts, bench, isDebt, isDebt && E.isLiquidLike(`${s.cls.sub} ${s.name}`));
+          const last = pts[pts.length - 1];
+          results.set(s.code, { m: E.packMetrics(m), t: E.packTech(t), nav: last[1], date: E.isoOf(last[0]) });
+        } else short++;
+      } catch (e) {
+        failedNow.push(s);
+        const key = String(e?.name === 'AbortError' ? 'timeout' : e?.message || e).slice(0, 40);
+        errors.set(key, (errors.get(key) || 0) + 1);
       }
-    } catch {
-      failed++;
+      if (++done % 300 === 0) log(`${label}: ${done}/${list.length}`);
     }
-    if (++done % 200 === 0) log(`metrics: ${done}/${queue.length}`);
-  }
-});
-await Promise.all(lanes);
-log(`metrics for ${results.size} schemes (${failed} failed, ${timedOut} skipped at the time limit)`);
+  });
+  await Promise.all(lanes);
+  return failedNow;
+}
+let failed = await runPass(schemes, CONCURRENCY, 'metrics');
+if (failed.length && Date.now() < DEADLINE) {
+  log(`retrying ${failed.length} schemes more slowly (${[...errors.entries()].map(([k, v]) => `${k}: ${v}`).join(', ')})`);
+  errors.clear();
+  await sleep(5000);
+  failed = await runPass(failed, 2, 'retry');
+}
+log(`metrics for ${results.size} schemes (${failed.length} failed, ${short} with under 30 NAVs, ${timedOut} skipped at the time limit)${errors.size ? ` – errors: ${[...errors.entries()].map(([k, v]) => `${k}: ${v}`).join(', ')}` : ''}`);
 
 /* 4. Write the compact universe file */
 const amcs = [...new Set(schemes.map(s => s.amc))].sort((a, b) => a.localeCompare(b));
