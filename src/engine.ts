@@ -541,3 +541,41 @@ export function mergeSmallSlots(slots: SlotDef[], sip: number, lump: number): { 
   }
   return { slots: out, merged };
 }
+
+/* ------------------------------------------------------------------ verdict card */
+
+export interface Verdict { quality: number; timing: number | null; title: string; tone: 'pos' | 'neutral' | 'warn' | 'neg'; note: string; bullets: string[] }
+/**
+ * Entry-timing gauge (equity and hybrid only): RSI near 50 and NAV close to its 200-day average score high;
+ * overbought (RSI above 70) or far above the average (stretched) score low. Debt funds have no timing gauge.
+ */
+export function timingScore(tech: { rsi: number | null; dma200: number | null; nav: number | null }): number | null {
+  const parts: number[] = [];
+  if (isNum(tech.rsi)) parts.push(clamp(1 - Math.abs(tech.rsi - 50) / 35, 0, 1));
+  if (isNum(tech.nav) && isNum(tech.dma200) && tech.dma200 > 0) {
+    const r = tech.nav / tech.dma200 - 1;
+    parts.push(r > 0.08 ? clamp(1 - (r - 0.08) / 0.17, 0, 1) : r < -0.1 ? 0.55 : 1);
+  }
+  return parts.length ? Math.round((100 * parts.reduce((a, b) => a + b, 0)) / parts.length) : null;
+}
+/** One-line verdict with two gauges (long-term quality vs peers, entry timing now) and the reasons behind it. */
+export function fundVerdict(f: ScoreInput, q: Quality, tech: { rsi: number | null; dma200: number | null; nav: number | null }, rank?: { pos: number; of: number }): Verdict {
+  const quality = Math.round(q.score);
+  const timing = f.category === 'Debt' || (q.style === 'passive' && !q.bench) ? null : timingScore(tech);
+  const hot = timing != null && timing < 40;
+  let title: string, tone: Verdict['tone'];
+  if (quality >= 75) { title = hot ? 'Top quality, but stretched: SIP now, stagger any lumpsum' : 'Top quality for its type: good to start a SIP'; tone = 'pos'; }
+  else if (quality >= 60) { title = hot ? 'Solid fund, price stretched: prefer SIP over lumpsum' : 'Solid fund: suitable for a SIP'; tone = 'pos'; }
+  else if (quality >= 45) { title = 'Average for its type: better options exist'; tone = 'neutral'; }
+  else { title = 'Weak against its peers: avoid for new money'; tone = 'neg'; }
+  if (q.flags.includes('unrecovered') && tone === 'pos') tone = 'warn';
+  const notes: string[] = [];
+  if (rank) notes.push(`Ranked #${rank.pos} of ${rank.of} in its type.`);
+  if (q.flags.includes('young')) notes.push('Provisional: under 3 years of history.');
+  if (q.flags.includes('small')) notes.push('Small fund (under ₹100 Cr).');
+  if (timing == null && f.category === 'Debt') notes.push('Debt fund: entry timing does not matter much, returns come from interest.');
+  const bullets = explainQuality(f, q);
+  if (q.flags.includes('unrecovered')) bullets.push('Still below its 5-year peak NAV.');
+  if (hot && isNum(tech.rsi)) bullets.push(`RSI ${Math.round(tech.rsi)}${isNum(tech.nav) && isNum(tech.dma200) ? `, NAV ${((tech.nav / tech.dma200 - 1) * 100).toFixed(0)}% above its 200-day average` : ''}: spread a lumpsum over 3–6 months.`);
+  return { quality, timing, title, tone, note: notes.join(' '), bullets: bullets.slice(0, 4) };
+}

@@ -20,7 +20,7 @@ import {
 import type { Category, FundSeed, HoldingRow, Metrics, Technicals, Trend, PolicyDef } from './sampleData';
 import {
   BENCH_LABEL, BUCKET_FROM_CODE, FIXED_RISK_GOALS, METRIC_KEYS, PILLAR_LABEL, blueprint, classifyScheme, clamp, computeLive, dayNum, debtDuration, explainQuality,
-  isLiquidLike, isNum, isoOf, kindFor, maxDD, mergeSmallSlots, normalizeAmc, parseAmfiNavAll, qualityScores, shortName, sma, toDaily, unpackMetrics, unpackTech
+  fundVerdict, isLiquidLike, isNum, isoOf, kindFor, maxDD, mergeSmallSlots, normalizeAmc, parseAmfiNavAll, qualityScores, shortName, sma, toDaily, unpackMetrics, unpackTech
 } from './engine';
 import type { GoalKey, NavPoint, PillarKey, Quality, RiskLevel, ScoreInput, SlotDef, UniverseFile } from './engine';
 
@@ -51,6 +51,8 @@ interface Scored {
   /** quality = 0–100 analysis score; policy and overlap adjust it only when the fund's holdings are known */
   fund: Fund; q: Quality; quality: number; policyAdj: number; overlapAdj: number; total: number; impact: number;
   contrib: Contribution[]; overlap: { pct: number; with: Fund | null; common: Common[] }; entry: Entry; limited: boolean;
+  /** position within its fund type (same ranking as the Rankings tab) */
+  rank?: { pos: number; of: number };
 }
 interface Pick extends Scored { slot: Slot; category: Category; weight: number; sip: number; lump: number; reasons: string[]; runnerUp: Scored | null; cagr: number; compared: number }
 type Overlay = { type: 'wizard' } | { type: 'fund'; code: string } | { type: 'compare' } | { type: 'addFund' };
@@ -552,6 +554,9 @@ function buildBasket(funds: Fund[], profile: Profile, plan: Plan) {
   const keys = profile.policies.filter(k => POLICIES[k]);
   const qmap = qualityScores(funds.filter(f => isNum(f.live.cagr1) || isNum(f.live.cagr3)).map(f => toInput(f, plan)));
   const scored = funds.map(f => scoreFund(f, qmap.get(f.code) ?? NO_QUALITY, keys, existing, profile.lumpsum));
+  const byType = new Map<string, Scored[]>();
+  for (const s of scored) if (s.q.peers && hasTrackRecord(s.fund) && !/\betf\b/i.test(s.fund.sub)) { const a = byType.get(s.q.peerKey); if (a) a.push(s); else byType.set(s.q.peerKey, [s]); }
+  for (const a of byType.values()) a.sort((x, y) => y.quality - x.quality).forEach((s, i) => { s.rank = { pos: i + 1, of: a.length }; });
   const picks: Pick[] = [];
   const used = new Set<string>();
   for (const slot of slots) {
@@ -661,6 +666,45 @@ function Stat({ label, value, sub, tone }: { label: string; value: string; sub?:
       <div className={cx('mt-0.5 truncate text-base font-bold tabular-nums', tone === 'pos' ? 'text-pos' : tone === 'neg' ? 'text-neg' : 'text-ink')}>{value}</div>
       {sub && <div className="truncate text-xs text-muted">{sub}</div>}
     </div>
+  );
+}
+const TONE_COLOR = { pos: '#10B981', neutral: '#64748B', warn: '#D97706', neg: '#EF4444' } as const;
+/** Half-circle gauge, 0–100. */
+function ScoreGauge({ value, label, color }: { value: number | null; label: string; color: string }) {
+  const c = Math.PI * 40, v = value == null ? 0 : clamp(value, 0, 100) / 100;
+  return (
+    <div className="flex flex-col items-center">
+      <svg viewBox="0 0 100 58" className="h-[72px] w-[124px]" role="img" aria-label={`${label}: ${value ?? 'not applicable'}`}>
+        <path d="M10 50 A40 40 0 0 1 90 50" fill="none" stroke="currentColor" className="text-line" strokeWidth="9" strokeLinecap="round" />
+        {value != null && v > 0 && <path d="M10 50 A40 40 0 0 1 90 50" fill="none" stroke={color} strokeWidth="9" strokeLinecap="round" strokeDasharray={`${c * v} ${c}`} />}
+        <text x="50" y="49" textAnchor="middle" className="fill-ink" style={{ font: '800 21px Inter, system-ui, sans-serif' }}>{value == null ? '–' : value}</text>
+      </svg>
+      <div className="text-xs font-semibold text-muted">{label}</div>
+    </div>
+  );
+}
+/** Verdict card: long-term quality and entry-timing gauges, a one-line verdict, and the reasons. */
+function VerdictCard({ s, plan, compact }: { s: Scored; plan: Plan; compact?: boolean }) {
+  const f = s.fund;
+  const v = fundVerdict(toInput(f, plan), s.q, { rsi: f.liveTech.rsi, dma200: f.liveTech.dma200, nav: f.nav }, s.rank);
+  const color = TONE_COLOR[v.tone];
+  if (compact) return (
+    <div className="mt-2 flex items-center gap-2 rounded-xl border-l-4 bg-card2 px-3 py-2" style={{ borderColor: color }}>
+      <span className="min-w-0 flex-1 text-xs font-semibold leading-snug text-ink">{v.title}</span>
+      <span className="shrink-0 text-[11px] tabular-nums text-muted">Q {v.quality}{v.timing != null ? ` · T ${v.timing}` : ''}</span>
+    </div>
+  );
+  return (
+    <section className="rounded-2xl border border-line border-l-4 bg-card p-4" style={{ borderLeftColor: color }} aria-label="Verdict">
+      <div className="flex justify-around">
+        <ScoreGauge value={v.quality} label="Long-term quality" color={color} />
+        <ScoreGauge value={v.timing} label="Entry timing now" color={v.timing == null ? color : v.timing >= 60 ? TONE_COLOR.pos : v.timing >= 40 ? TONE_COLOR.neutral : TONE_COLOR.warn} />
+      </div>
+      <div className="mt-3 text-xs text-muted">MF Pulse verdict</div>
+      <h3 className="mt-0.5 text-xl font-extrabold leading-tight text-ink">{v.title}</h3>
+      {v.note && <p className="mt-1 text-xs text-muted">{v.note}</p>}
+      <ul className="mt-2 space-y-1.5 text-sm text-ink2">{v.bullets.map(b => <li key={b} className="flex gap-2"><span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: color }} />{b}</li>)}</ul>
+    </section>
   );
 }
 const PILLAR_COLOR: Record<PillarKey, string> = { consistency: '#3B82F6', riskAdj: '#10B981', downside: '#14B8A6', returns: '#F97316', tracking: '#3B82F6', cost: '#A78BFA', size: '#64748B' };
@@ -908,6 +952,7 @@ function HomeTab({ profile, basket, plan, onEdit, onOpen }: { profile: Profile; 
                   <div><div className="text-xs text-muted">Lumpsum</div><div className="text-base font-bold tabular-nums">{inr(p.lump)}</div></div>
                   <div className="text-right"><div className="text-xs text-muted">Score</div><div className="text-base font-bold tabular-nums text-accent-text">{p.total.toFixed(0)}<span className="text-xs text-faint">/100</span></div></div>
                 </div>
+                <VerdictCard s={p} plan={plan} compact />
                 <div className="mt-2"><ScoreBar s={p} /></div>
                 <ul className="mt-2 space-y-1">{p.reasons.map((r, i) => <li key={i} className="flex gap-2 text-sm text-ink2"><CircleCheck size={15} className="mt-0.5 shrink-0 text-pos" aria-hidden="true" />{r}</li>)}</ul>
                 {p.entry !== 'Good to Deploy' && p.lump > 0 && <p className="mt-2 rounded-lg bg-warn/10 px-3 py-2 text-xs text-warn">Stagger plan: park {inr(p.lump)} in a liquid fund and move about {inr(Math.round(p.lump / 6 / 100) * 100)} a month over 6 months.</p>}
@@ -1491,6 +1536,7 @@ function FundDrawer({ fund, scored, plan, existing, keys, loading, onClose }: { 
               <span className="text-xs text-muted">NAV {fmtDate(fund.navDate)} · {fund.histSource === 'live' ? 'live' : loading ? 'loading live data…' : fund.origin === 'universe' ? 'all-AMC snapshot' : 'built-in'}</span>
             </div>
           </div>
+          {scored && scored.q.peers > 0 && <VerdictCard s={scored} plan={plan} />}
           {scored && scored.q.peers > 0 && <Card title="Fund analysis score" icon={Gauge}><ScoreBar s={scored} />
             <ul className="mt-2 space-y-1 text-xs text-ink2">{explainQuality(toInput(fund, plan), scored.q).map(r => <li key={r}>• {r}</li>)}</ul>
             {scored.limited && <p className="mt-2 text-xs text-muted">No holdings data, so policy fit and overlap are not scored. Upload its monthly portfolio to add them.</p>}</Card>}
