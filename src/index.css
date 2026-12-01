@@ -95,3 +95,11 @@ input[type='number']::-webkit-outer-spin-button {
 .text-gold {
   color: #f6c21c;
 }
+
+/* Cards are slightly see-through so the logo behind the screen shows. */
+.bg-card {
+  --tw-bg-opacity: 0.82;
+}
+.bg-card2 {
+  --tw-bg-opacity: 0.85;
+}

@@ -774,7 +774,7 @@ const Empty = ({ children }: { children: ReactNode }) => <div className="py-8 te
 function Watermark() {
   return (
     <div className="pointer-events-none fixed inset-0 -z-10 flex items-center justify-center" aria-hidden="true">
-      <img src={logoMark} alt="" className="w-[78vmin] max-w-[520px] opacity-[0.07] dark:opacity-[0.09]" />
+      <img src={logoMark} alt="" className="w-[86vmin] max-w-[560px] opacity-[0.16] dark:opacity-[0.12]" />
     </div>
   );
 }
@@ -1691,7 +1691,8 @@ export default function App() {
   useEffect(() => {
     const root = document.documentElement;
     root.classList.toggle('dark', theme === 'dark');
-    root.style.colorScheme = theme;
+    // 'only light' also stops Android's forced dark mode from darkening the light theme
+    root.style.colorScheme = theme === 'dark' ? 'dark' : 'only light';
     store.set(KEY.theme, themePref);
     if (isNative()) {
       StatusBar.setBackgroundColor({ color: theme === 'dark' ? DARK : LIGHT }).catch(() => undefined);
