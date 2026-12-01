@@ -188,7 +188,8 @@ let factsShown = 0, factsErr = 0;
   }));
   // AUM units: calibrate so the median of the largest funds lands in ₹ crore (Kuvera reports it in ₹ crore or ₹ lakh depending on the endpoint)
   const big = ['122639', '118989', '120716'].map(c => facts.get(c)?.aumRaw).filter(x => x != null);
-  const scale = big.length && Math.max(...big) > 5e6 ? 0.01 : 1;
+  // Parag Parikh Flexi Cap and HDFC Mid Cap are ₹1 lakh Cr+ funds: pick the power of ten that puts the largest near 1e5 crore
+  const scale = big.length ? Math.pow(10, Math.round(Math.log10(1.2e5 / Math.max(...big)))) : 1;
   for (const f of facts.values()) f.aum = f.aumRaw == null ? null : Math.round(f.aumRaw * scale * 10) / 10;
   notice(`fund facts for ${facts.size}/${list.length} schemes (${factsErr} failed); AUM scale ${scale}; sample AUM raw ${JSON.stringify(big)}; expense ratios found ${[...facts.values()].filter(f => f.er != null).length}`);
 }

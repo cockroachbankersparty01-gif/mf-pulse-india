@@ -536,14 +536,15 @@ function buildBasket(funds: Fund[], profile: Profile, plan: Plan) {
   const picks: Pick[] = [];
   const used = new Set<string>();
   for (const slot of slots) {
-    const open = scored.filter(s => s.fund.category === slot.category && !owned.has(s.fund.code) && !used.has(s.fund.code));
+    // ETFs need a demat account and can't take a SIP, so baskets use regular mutual fund schemes only
+    const open = scored.filter(s => s.fund.category === slot.category && !owned.has(s.fund.code) && !used.has(s.fund.code) && !/\betf\b/i.test(s.fund.sub));
     const re = slot.pool;
     const bySub = re ? open.filter(s => re.test(s.fund.sub)) : open.filter(s => s.fund.eligible !== false);
     const inSlot = bySub.length || !re ? bySub : open.filter(s => re.test(s.fund.name) && !/etf$|\bsilver\b/i.test(s.fund.name));
     const tracked = inSlot.filter(s => hasTrackRecord(s.fund));
     const candidates = tracked.length ? tracked : inSlot;
-    // quality gate: skip funds under ₹100 Cr when enough alternatives exist
-    const gated = candidates.filter(s => !s.q.flags.includes('small'));
+    // quality gate: skip funds under ₹100 Cr or under 3 years old when enough alternatives exist
+    const gated = candidates.filter(s => !s.q.flags.includes('small') && !s.q.flags.includes('young'));
     const pool0 = gated.length >= 2 ? gated : candidates;
     const prefs = pool0.filter(s => (!profile.amcs.length || profile.amcs.includes(s.fund.amc)) && (!isNum(planView(s.fund, plan).er) || (planView(s.fund, plan).er as number) <= profile.maxEr));
     if (!prefs.length && pool0.length) notes.push(`No ${slot.label} fund met your AMC / expense-ratio filters, so the best overall one was used.`);
