@@ -19,24 +19,24 @@ import {
 } from './sampleData';
 import type { Category, FundSeed, HoldingRow, Metrics, Technicals, Trend, PolicyDef } from './sampleData';
 import {
-  BUCKET_FROM_CODE, classifyScheme, clamp, computeLive, dayNum, debtDuration, isLiquidLike, isNum, isoOf, kindFor, maxDD, mean, normalizeAmc, shortName,
-  sma, toDaily, unpackMetrics, unpackTech
+  BENCH_LABEL, BUCKET_FROM_CODE, FIXED_RISK_GOALS, METRIC_KEYS, PILLAR_LABEL, blueprint, classifyScheme, clamp, computeLive, dayNum, debtDuration, explainQuality,
+  isLiquidLike, isNum, isoOf, kindFor, maxDD, mean, mergeSmallSlots, normalizeAmc, qualityScores, shortName, sma, toDaily, unpackMetrics, unpackTech
 } from './engine';
-import type { NavPoint, UniverseFile } from './engine';
+import type { GoalKey, NavPoint, PillarKey, Quality, RiskLevel, ScoreInput, SlotDef, UniverseFile } from './engine';
 
 /* =============================== types =============================== */
 type Plan = 'Direct' | 'Regular';
-type RiskProfile = 'Conservative' | 'Moderate' | 'Aggressive';
+type RiskProfile = RiskLevel;
 type TabId = 'home' | 'screener' | 'radar' | 'data';
 type Entry = 'Good to Deploy' | 'Stagger via STP/SIP';
 type Theme = 'dark' | 'light';
-type GoalId = 'wealth' | 'home' | 'education' | 'retirement' | 'car' | 'emergency' | 'tax' | 'swp' | 'parking';
+type GoalId = GoalKey;
 interface Profile {
   goal: GoalId; target: number; horizon: number; sip: number; lumpsum: number; existing: string[];
   risk: RiskProfile; maxEr: number; maxDD: number; amcs: string[]; policies: string[]; done: boolean;
 }
 /** One basket position: which category it draws from and, for goal-specific baskets, which sub-type qualifies. */
-interface Slot { key: string; label: string; category: Category; weight: number; pool?: RegExp }
+type Slot = SlotDef;
 interface NavCacheEntry { h: string; syncedAt: string }
 type NavCache = Record<string, NavCacheEntry>;
 interface Upload { rows: HoldingRow[]; month: string; fileName: string; importedAt: string }
@@ -48,11 +48,11 @@ interface Fund extends Omit<FundSeed, 'hist'> {
 interface Contribution { sector: string; weight: number; score: number; c: number }
 interface Common { stock: string; a: number; b: number }
 interface Scored {
-  fund: Fund; parts: { fundamentals: number; policy: number; technical: number; overlap: number }; total: number; impact: number;
-  contrib: Contribution[]; overlap: { pct: number; with: Fund | null; common: Common[] }; entry: Entry; limited: boolean; estimated: boolean;
+  /** quality = 0–100 analysis score; policy and overlap adjust it only when the fund's holdings are known */
+  fund: Fund; q: Quality; quality: number; policyAdj: number; overlapAdj: number; total: number; impact: number;
+  contrib: Contribution[]; overlap: { pct: number; with: Fund | null; common: Common[] }; entry: Entry; limited: boolean;
 }
-interface Pick extends Scored { slot: Slot; category: Category; weight: number; sip: number; lump: number; reasons: string[]; runnerUp: Scored | null; cagr: number }
-interface Impute { impact: number; overlap: number }
+interface Pick extends Scored { slot: Slot; category: Category; weight: number; sip: number; lump: number; reasons: string[]; runnerUp: Scored | null; cagr: number; compared: number }
 type Overlay = { type: 'wizard' } | { type: 'fund'; code: string } | { type: 'compare' } | { type: 'addFund' };
 interface SyncState { state: 'idle' | 'syncing' | 'live' | 'partial' | 'offline'; done: number; total: number; lastSync: string | null; message: string }
 interface ParsedGroup { key: string; code: string | null; schemeName: string; month: string; rows: HoldingRow[] }
@@ -62,12 +62,7 @@ interface ParsedFile { groups: ParsedGroup[]; warnings: string[]; context: strin
 const CATEGORIES: Category[] = ['Large Cap', 'Flexi Cap', 'Mid Cap', 'Small Cap', 'Hybrid', 'Debt', 'Other'];
 const SECTORS = ['Banking', 'IT', 'Pharma', 'Infra', 'Auto', 'FMCG', 'Energy', 'Metals'];
 const RISK_PROFILES: RiskProfile[] = ['Conservative', 'Moderate', 'Aggressive'];
-const TEMPLATES: Record<RiskProfile, Partial<Record<Category, number>>> = {
-  Conservative: { 'Large Cap': 25, Hybrid: 35, Debt: 40 },
-  Moderate: { 'Large Cap': 25, 'Flexi Cap': 30, 'Mid Cap': 15, Hybrid: 20, Debt: 10 },
-  Aggressive: { 'Flexi Cap': 30, 'Large Cap': 20, 'Mid Cap': 25, 'Small Cap': 25 }
-};
-const PLANNING_RETURN: Record<Category, number> = { 'Large Cap': 0.11, 'Flexi Cap': 0.12, 'Mid Cap': 0.13, 'Small Cap': 0.14, Hybrid: 0.095, Debt: 0.07, Other: 0.12 };
+const PLANNING_RETURN: Record<Category, number> = { 'Large Cap': 0.11, 'Flexi Cap': 0.12, 'Mid Cap': 0.13, 'Small Cap': 0.14, Hybrid: 0.095, Debt: 0.07, Other: 0.08 }; // Other = gold in baskets
 const REG_GAP: Record<Category, number> = { 'Large Cap': 0.7, 'Flexi Cap': 0.7, 'Mid Cap': 0.75, 'Small Cap': 0.8, Hybrid: 0.7, Debt: 0.35, Other: 0.75 };
 const CAT_COLOR: Record<Category, string> = { 'Large Cap': '#3B82F6', 'Flexi Cap': '#F97316', 'Mid Cap': '#14B8A6', 'Small Cap': '#EAB308', Hybrid: '#EC4899', Debt: '#8B5CF6', Other: '#64748B' };
 const POS = '#10B981';
@@ -92,32 +87,6 @@ const GOALS: Array<{ id: GoalId; label: string; sub: string; icon: typeof House;
   { id: 'swp', label: 'Regular Income (SWP)', sub: 'Steady monthly cashflow', icon: Wallet, horizon: 5, risk: 'Conservative' },
   { id: 'parking', label: 'Short-Term Parking', sub: 'Safe parking (<2 yrs)', icon: Clock, horizon: 1, risk: 'Conservative' }
 ];
-/** Goals with their own basket recipe; the others use the risk-profile templates. */
-const GOAL_SLOTS: Partial<Record<GoalId, { slots: Slot[]; note: string }>> = {
-  emergency: {
-    slots: [{ key: 'liquid', label: 'Liquid / Money Market', category: 'Debt', weight: 100, pool: /liquid|money market|overnight/i }],
-    note: 'Emergency money stays in liquid and money-market funds: quick redemption and very small NAV swings.'
-  },
-  parking: {
-    slots: [
-      { key: 'liquid', label: 'Liquid / Ultra-short', category: 'Debt', weight: 60, pool: /liquid|money market|ultra short|low duration/i },
-      { key: 'arbitrage', label: 'Arbitrage', category: 'Hybrid', weight: 40, pool: /arbitrage/i }
-    ],
-    note: 'Short-term parking: liquid and money-market funds for access, arbitrage funds for low-risk equity-style taxation.'
-  },
-  tax: {
-    slots: [{ key: 'elss', label: 'ELSS (tax saver)', category: 'Flexi Cap', weight: 100, pool: /elss|tax ?saver|tax saving/i }],
-    note: 'ELSS units are locked in for 3 years from each instalment. Check that your tax regime allows the deduction.'
-  },
-  swp: {
-    slots: [
-      { key: 'hybrid', label: 'Balanced Advantage', category: 'Hybrid', weight: 40, pool: /balanced advantage|dynamic asset|multi asset|equity savings|conservative hybrid/i },
-      { key: 'bonds', label: 'Corporate Bond / PSU Debt', category: 'Debt', weight: 40, pool: /corporate bond|banking (and|&) psu|(?<!ultra )short (duration|term)|gilt/i },
-      { key: 'large', label: 'Large Cap', category: 'Large Cap', weight: 20 }
-    ],
-    note: 'Built for withdrawals: keep the monthly SWP at or below the basket’s long-run return so the corpus lasts.'
-  }
-};
 const DEFAULT_PROFILE: Profile = {
   goal: 'wealth', target: 10000000, horizon: 10, sip: 25000, lumpsum: 200000, existing: [BENCHMARK_CODE],
   risk: 'Moderate', maxEr: 2.0, maxDD: 0, amcs: [], policies: ['rbi_rate_hike', 'fed_rate_hike'], done: false
@@ -139,7 +108,6 @@ const store = {
   set(key: string, value: unknown): boolean { try { window.localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; } },
   del(key: string): void { try { window.localStorage.removeItem(key); } catch { /* storage unavailable */ } }
 };
-const lin = (v: number | null | undefined, a: number, b: number): number | null => (isNum(v) ? clamp((v - a) / (b - a), 0, 1) : null);
 const inr = (x: number | null | undefined) => (isNum(x) ? '₹' + Math.round(x).toLocaleString('en-IN') : '—');
 const inrShort = (x: number | null | undefined) => {
   if (!isNum(x)) return '—';
@@ -216,6 +184,7 @@ function holdingsFromUpload(u: Upload): { top: HoldingRow[]; sectors: Record<str
   for (const r of equity) { const s = SECTORS.includes(r.sector) ? r.sector : 'Other'; sectors[s] = (sectors[s] || 0) + r.weight; }
   return { top: [...equity].sort((a, b) => b.weight - a.weight).slice(0, 10), sectors };
 }
+const DEEP_KEYS = new Set<keyof Metrics>(['alpha', 'beta', 'roll3', 'roll3Min', 'rollHit', 'roll3Beat', 'upCap', 'downCap', 'ir', 'te', 'mdd5', 'recov', 'age']);
 function assembleFunds(seeds: FundSeed[], cache: NavCache, uploads: Uploads): Fund[] {
   const histOf = (seed: FundSeed): { h: NavPoint[]; src: Fund['histSource'] } => {
     const c = cache[seed.code];
@@ -230,9 +199,11 @@ function assembleFunds(seeds: FundSeed[], cache: NavCache, uploads: Uploads): Fu
     const isDebt = seed.category === 'Debt', isLiquid = isDebt && isLiquidLike(seed.sub + ' ' + seed.name);
     const { m, t } = computeLive(h, bench && bench.t.length ? bench : null, isDebt, isLiquid);
     const base = seed.metrics;
-    const pick = <K extends keyof Metrics>(k: K): number | null => (src === 'live' && isNum(m[k]) ? (m[k] as number) : base && isNum(base[k]) ? (base[k] as number) : (m[k] as number | null));
-    const live: Metrics = { cagr1: pick('cagr1'), cagr3: pick('cagr3'), cagr5: pick('cagr5'), roll1: pick('roll1'), alpha: pick('alpha'), beta: pick('beta'), sharpe: pick('sharpe'), sortino: pick('sortino'), sd: pick('sd'), mdd: pick('mdd') };
-    const usedLive = (Object.keys(live) as Array<keyof Metrics>).filter(k => src === 'live' && isNum(m[k])).length;
+    // benchmark-relative and long-window figures come from the 7-year, category-benchmark build when it has them
+    const pick = (k: keyof Metrics): number | null => (DEEP_KEYS.has(k) && base && isNum(base[k]) ? (base[k] as number)
+      : src === 'live' && isNum(m[k]) ? (m[k] as number) : base && isNum(base[k]) ? (base[k] as number) : (m[k] ?? null));
+    const live = Object.fromEntries(METRIC_KEYS.map(k => [k, pick(k)])) as unknown as Metrics;
+    const usedLive = (['cagr1', 'cagr3', 'cagr5', 'roll1', 'sharpe', 'sortino', 'sd', 'mdd'] as Array<keyof Metrics>).filter(k => src === 'live' && isNum(m[k])).length;
     const liveTech: Technicals = src === 'live' || !seed.tech ? t : seed.tech;
     const up = uploads[seed.code];
     let holdings = seed.holdings, sectors = seed.sectors, holdingsSource: Fund['holdingsSource'] = seed.holdings.length ? 'factsheet' : 'none';
@@ -241,7 +212,7 @@ function assembleFunds(seeds: FundSeed[], cache: NavCache, uploads: Uploads): Fu
     return {
       ...seed, holdings, sectors, hist: h, histSource: src, nav: lastP ? lastP[1] : seed.snapNav ?? null, navDate: lastP ? isoOf(lastP[0]) : seed.snapDate || null,
       dayChange: lastP && prevP && lastP[0] - prevP[0] <= 4 ? lastP[1] / prevP[1] - 1 : null,
-      live, liveTech, metricsSource: usedLive >= 8 ? 'live' : usedLive > 0 ? 'mixed' : 'snapshot', holdingsSource, uploadMonth: up ? up.month : null
+      live, liveTech, metricsSource: usedLive >= 7 ? 'live' : usedLive > 0 ? 'mixed' : 'snapshot', holdingsSource, uploadMonth: up ? up.month : null
     };
   });
 }
@@ -315,6 +286,13 @@ function seedsFromUniverse(u: UniverseFile, skip: Set<string>): FundSeed[] {
     const seed = blankSeed(code, name, u.amcs[ai] || '—', keepFile ? fileBucket : cls.bucket, sub, keepFile ? el === 1 : cls.eligible, 'universe');
     seed.metrics = unpackMetrics(m);
     seed.tech = unpackTech(t);
+    const fx = r[10];
+    if (fx) {
+      seed.er = fx[0]; seed.aum = fx[1];
+      if (fx[3]) seed.managers = fx[3];
+      const age = fx[2] ? (Date.parse(u.asOf) - Date.parse(fx[2])) / (365.25 * 864e5) : NaN;
+      if (seed.metrics && Number.isFinite(age) && age > 0) seed.metrics = { ...seed.metrics, age };
+    }
     seed.snapNav = nav;
     seed.snapDate = date;
     seed.asOf = u.asOf;
@@ -459,26 +437,6 @@ function planView(f: Fund, plan: Plan): { er: number | null; m: Metrics; modelle
   const m = f.live;
   return { er: isNum(f.erReg) ? f.erReg : isNum(f.er) ? f.er + REG_GAP[f.category] : null, m: { ...m, cagr1: sub(m.cagr1), cagr3: sub(m.cagr3), cagr5: sub(m.cagr5), roll1: sub(m.roll1), alpha: sub(m.alpha) }, modelled: true };
 }
-function fundamentalsScore(f: Fund, plan: Plan): number {
-  const { er, m } = planView(f, plan), debt = f.category === 'Debt';
-  const parts: Array<[number, number | null]> = [
-    [8, debt ? (isNum(m.sharpe) ? lin(m.sharpe, -0.5, 1) : 0.5) : lin(m.sharpe, 0, 1)],
-    [6, debt ? (isNum(m.sortino) ? lin(m.sortino, -0.5, 1.5) : 0.5) : lin(m.sortino, 0, 1.5)],
-    [6, debt ? null : lin(m.alpha, -0.02, 0.06)],
-    [5, debt ? lin(m.mdd, -0.06, -0.005) : lin(m.mdd, -0.35, -0.08)],
-    [6, isNum(er) ? (debt ? lin(er, 1.0, 0.15) : lin(er, 1.8, 0.4)) : 0.5],
-    [4, isNum(f.aum) ? lin(Math.log10(Math.max(1, f.aum)), 3, 4.6) : 0.5]
-  ];
-  let w = 0, s = 0;
-  for (const [wt, v] of parts) if (v != null) { w += wt; s += wt * v; }
-  return w ? (35 * s) / w : 17.5;
-}
-function technicalScore(f: Fund): number {
-  if (f.category === 'Debt') return 14;
-  const base = f.liveTech.trend === 'Bullish' ? 11 : f.liveTech.trend === 'Bearish' ? 3 : 7;
-  const r = f.liveTech.rsi;
-  return base + (isNum(r) ? 9 * clamp(1 - Math.abs(r - 55) / 25, 0, 1) : 4.5);
-}
 function policyImpact(f: Fund, keys: string[]): { impact: number; contrib: Contribution[] } {
   const agg = new Map<string, Contribution>();
   let total = 0;
@@ -527,61 +485,44 @@ function worstOverlap(f: Fund, existing: Fund[]): Scored['overlap'] {
  * 100-point score. Funds without holdings data (most of the all-AMC list) get the policy and overlap parts of
  * their category peers that do have holdings, so they are compared fairly instead of sitting at a flat midpoint.
  */
-function scoreFund(f: Fund, plan: Plan, keys: string[], existing: Fund[], lumpsum: number, impute?: Impute): Scored {
-  const fundamentals = fundamentalsScore(f, plan), technical = technicalScore(f);
+const NO_QUALITY: Quality = { score: 0, pillars: [], peers: 0, peerKey: '', style: 'active', flags: [], bench: null };
+const toInput = (f: Fund, plan: Plan): ScoreInput => { const pv = planView(f, plan); return { code: f.code, name: f.name, category: f.category, sub: f.sub, er: pv.er, aum: f.aum, m: pv.m }; };
+/** Analysis score (0–100, peer-relative) adjusted by policy fit and overlap only where the fund's holdings are known. Momentum only sets the entry signal. */
+function scoreFund(f: Fund, q: Quality, keys: string[], existing: Fund[], lumpsum: number): Scored {
   const limited = !f.holdings.length && f.category !== 'Debt';
-  const estimated = limited && !!impute;
-  const pol = limited ? { impact: impute ? impute.impact : 0, contrib: [] as Contribution[] } : policyImpact(f, keys);
-  const policy = 12.5 + 1.25 * pol.impact;
-  const worst = limited ? { pct: impute ? impute.overlap : 0, with: null, common: [] } : worstOverlap(f, existing);
-  const ov = limited && !impute ? 10 : 20 * clamp(1 - worst.pct / 40, 0, 1);
+  const pol = limited ? { impact: 0, contrib: [] as Contribution[] } : policyImpact(f, keys);
+  const worst = limited || !existing.length ? { pct: 0, with: null, common: [] } : worstOverlap(f, existing);
+  const policyAdj = keys.length ? clamp(pol.impact, -10, 10) * 0.75 : 0;
+  const overlapAdj = -10 * clamp(worst.pct / 40, 0, 1);
   const entry: Entry = lumpsum > 0 && f.category !== 'Debt' && isNum(f.liveTech.rsi) && f.liveTech.rsi > 70 ? 'Stagger via STP/SIP' : 'Good to Deploy';
-  return { fund: f, parts: { fundamentals, policy, technical, overlap: ov }, total: fundamentals + policy + technical + ov, impact: pol.impact, contrib: pol.contrib, overlap: worst, entry, limited, estimated };
+  return { fund: f, q, quality: q.score, policyAdj, overlapAdj, total: clamp(q.score + policyAdj + overlapAdj, 0, 100), impact: pol.impact, contrib: pol.contrib, overlap: worst, entry, limited };
 }
 function reasonsFor(s: Scored, plan: Plan, keys: string[], existing: Fund[]): string[] {
-  const f = s.fund, { er, m } = planView(f, plan);
-  const out: Array<{ w: number; t: string }> = [];
-  const bits: string[] = [];
-  if (isNum(m.sharpe)) bits.push(`Sharpe ${num(m.sharpe)}`);
-  if (isNum(m.alpha) && f.category !== 'Debt') bits.push(`alpha ${pct(m.alpha, 1, true)}`);
-  if (isNum(m.mdd)) bits.push(`3Y max drawdown ${pct(m.mdd)}`);
-  out.push({ w: s.parts.fundamentals / 35, t: `${s.parts.fundamentals >= 24 ? 'Strong' : 'Best available'} fundamentals in ${f.category} (${s.parts.fundamentals.toFixed(0)}/35): ${bits.join(', ') || 'limited history'}.` });
-  if (s.estimated) out.push({ w: 0.7, t: `Policy and overlap estimated from ${f.category} peers – upload its monthly portfolio for an exact check.` });
-  if (keys.length && !s.limited) {
+  const f = s.fund;
+  const out = explainQuality(toInput(f, plan), s.q);
+  if (keys.length && !s.limited && Math.abs(s.impact) >= 0.5) {
     const top = s.contrib.find(c => Math.sign(c.c) === Math.sign(s.impact));
     const label = top ? `${top.weight.toFixed(0)}% in ${top.sector}` : 'its sector mix';
-    out.push({
-      w: Math.abs(s.impact) / 6 + (s.impact > 0 ? 0.2 : 0),
-      t: s.impact >= 0.5 ? `Policy tailwind ${signed(s.impact)}/10 under your active scenarios, led by ${label}.`
-        : s.impact <= -0.5 ? `Policy headwind ${signed(s.impact)}/10 (${label}), but it still ranks first in ${f.category}.`
-          : `Policy-neutral (${signed(s.impact)}/10) under your active scenarios.`
-    });
+    out.push(s.impact > 0 ? `Policy tailwind ${signed(s.impact)}/10 under your active scenarios, led by ${label}.` : `Policy headwind ${signed(s.impact)}/10 (${label}), but it still ranks first.`);
   }
-  out.push({ w: s.parts.technical / 20, t: f.category === 'Debt' ? 'Accrual-driven NAV, so timing matters less: deploy as planned.' : `Trend ${f.liveTech.trend.toLowerCase()} with RSI ${num(f.liveTech.rsi, 0)}: ${s.entry === 'Good to Deploy' ? 'fine to deploy now.' : 'overbought, so stagger the lumpsum via STP/SIP.'}` });
-  out.push(existing.length
-    ? { w: s.limited ? 0 : s.parts.overlap / 20, t: s.limited ? 'No holdings data yet – upload its monthly portfolio for an overlap check.' : s.overlap.pct < 1 ? 'No top-10 overlap with your existing funds, so it adds real diversification.' : `Only ${s.overlap.pct.toFixed(1)}% top-10 overlap with ${s.overlap.with ? s.overlap.with.short : 'your funds'}.` }
-    : { w: 0.5, t: 'No existing funds selected – add them in the goal wizard for an overlap check.' });
-  if (isNum(er)) out.push({ w: (lin(er, 1.6, 0.3) ?? 0) * 0.9, t: `Low running cost: ${num(er)}% expense ratio (${plan}${plan === 'Regular' ? ', modelled' : ''}).` });
-  if (isNum(m.roll1)) out.push({ w: 0.45, t: `1-year rolling returns averaged ${pct(m.roll1)} over the last 3 years.` });
-  return out.sort((a, b) => b.w - a.w).slice(0, 3).map(x => x.t);
+  if (existing.length && !s.limited && s.overlap.with && s.overlap.pct >= 1) out.push(`${s.overlap.pct.toFixed(1)}% top-10 overlap with ${s.overlap.with.short}.`);
+  if (s.q.flags.includes('unrecovered')) out.push('Still below its 5-year peak NAV.');
+  if (s.entry !== 'Good to Deploy') out.push(`RSI ${num(f.liveTech.rsi, 0)} is overbought: put the lumpsum in over 3–6 months (STP) instead of all at once.`);
+  return out.slice(0, 4);
 }
 function allocate(picks: Pick[], total: number, step: number, field: 'sip' | 'lump') {
   let used = 0;
   for (const p of picks) { p[field] = Math.floor((total * p.weight) / step) * step; used += p[field]; }
   if (picks.length) { const big = picks.reduce((a, b) => (b.weight > a.weight ? b : a)); big[field] += total - used; }
 }
-/** The basket recipe for this goal and risk level, with the horizon and drawdown guardrails applied. */
+/** The goal's allocation (years × risk, see blueprint() in engine.ts) with the drawdown guardrail and fund minimums applied. */
 function goalSlots(p: Profile): { slots: Slot[]; risk: RiskProfile; notes: string[]; fixed: boolean } {
-  const special = GOAL_SLOTS[p.goal];
-  if (special) return { slots: special.slots, risk: GOALS.find(g => g.id === p.goal)?.risk ?? p.risk, notes: [special.note], fixed: true };
-  const notes: string[] = [];
-  let risk: RiskProfile = p.risk;
-  if (p.horizon < 3 && risk !== 'Conservative') { risk = 'Conservative'; notes.push('Under 3 years, the basket is built as Conservative whatever risk level you pick.'); }
-  else if (p.horizon < 5 && risk === 'Aggressive') { risk = 'Moderate'; notes.push('Under 5 years, small caps are too volatile, so the basket is built as Medium risk.'); }
-  if (p.maxDD && p.maxDD <= 10 && risk !== 'Conservative') { risk = 'Conservative'; notes.push(`Your ${p.maxDD}% drawdown limit caps the risk level at Conservative.`); }
-  else if (p.maxDD && p.maxDD <= 20 && risk === 'Aggressive') { risk = 'Moderate'; notes.push(`Your ${p.maxDD}% drawdown limit caps the risk level at Moderate.`); }
-  const slots = (Object.entries(TEMPLATES[risk]) as Array<[Category, number]>).map(([category, weight]) => ({ key: category, label: category, category, weight }));
-  return { slots, risk, notes, fixed: false };
+  let bp = blueprint(p.goal, p.horizon, p.risk);
+  const extra: string[] = [];
+  if (!bp.fixed && p.maxDD && p.maxDD <= 10 && bp.risk !== 'Conservative') { bp = blueprint(p.goal, p.horizon, 'Conservative'); extra.push(`Your ${p.maxDD}% drawdown limit caps the risk level at Conservative.`); }
+  else if (!bp.fixed && p.maxDD && p.maxDD <= 20 && bp.risk === 'Aggressive') { bp = blueprint(p.goal, p.horizon, 'Moderate'); extra.push(`Your ${p.maxDD}% drawdown limit caps the risk level at Moderate.`); }
+  const { slots, merged } = mergeSmallSlots(bp.slots, p.sip, p.lumpsum);
+  return { slots, risk: bp.risk, notes: [...bp.notes, ...extra, ...merged], fixed: bp.fixed };
 }
 /** A 3-year record (1 year for liquid-type debt) before a fund can be recommended. */
 const hasTrackRecord = (f: Fund) => isNum(f.live.cagr3) || (f.category === 'Debt' && isNum(f.live.cagr1));
@@ -590,24 +531,23 @@ function buildBasket(funds: Fund[], profile: Profile, plan: Plan) {
   const owned = new Set(profile.existing);
   const existing = funds.filter(f => owned.has(f.code));
   const keys = profile.policies.filter(k => POLICIES[k]);
-  const impute: Partial<Record<Category, Impute>> = {};
-  for (const c of CATEGORIES) {
-    const peers = funds.filter(f => f.category === c && f.holdings.length);
-    if (peers.length) impute[c] = { impact: mean(peers.map(f => policyImpact(f, keys).impact)), overlap: existing.length ? mean(peers.map(f => worstOverlap(f, existing).pct)) : 0 };
-  }
-  const scored = funds.map(f => scoreFund(f, plan, keys, existing, profile.lumpsum, impute[f.category]));
+  const qmap = qualityScores(funds.filter(f => isNum(f.live.cagr1) || isNum(f.live.cagr3)).map(f => toInput(f, plan)));
+  const scored = funds.map(f => scoreFund(f, qmap.get(f.code) ?? NO_QUALITY, keys, existing, profile.lumpsum));
   const picks: Pick[] = [];
   const used = new Set<string>();
   for (const slot of slots) {
     const open = scored.filter(s => s.fund.category === slot.category && !owned.has(s.fund.code) && !used.has(s.fund.code));
     const re = slot.pool;
     const bySub = re ? open.filter(s => re.test(s.fund.sub)) : open.filter(s => s.fund.eligible !== false);
-    const inSlot = bySub.length || !re ? bySub : open.filter(s => re.test(s.fund.name));
+    const inSlot = bySub.length || !re ? bySub : open.filter(s => re.test(s.fund.name) && !/etf$|\bsilver\b/i.test(s.fund.name));
     const tracked = inSlot.filter(s => hasTrackRecord(s.fund));
     const candidates = tracked.length ? tracked : inSlot;
-    const prefs = candidates.filter(s => (!profile.amcs.length || profile.amcs.includes(s.fund.amc)) && (!isNum(planView(s.fund, plan).er) || (planView(s.fund, plan).er as number) <= profile.maxEr));
-    if (!prefs.length && candidates.length) notes.push(`No ${slot.label} fund met your AMC / expense-ratio filters, so the best overall one was used.`);
-    const base = prefs.length ? prefs : candidates;
+    // quality gate: skip funds under ₹100 Cr when enough alternatives exist
+    const gated = candidates.filter(s => !s.q.flags.includes('small'));
+    const pool0 = gated.length >= 2 ? gated : candidates;
+    const prefs = pool0.filter(s => (!profile.amcs.length || profile.amcs.includes(s.fund.amc)) && (!isNum(planView(s.fund, plan).er) || (planView(s.fund, plan).er as number) <= profile.maxEr));
+    if (!prefs.length && pool0.length) notes.push(`No ${slot.label} fund met your AMC / expense-ratio filters, so the best overall one was used.`);
+    const base = prefs.length ? prefs : pool0;
     const within = profile.maxDD ? base.filter(s => isNum(s.fund.live.mdd) && s.fund.live.mdd >= -profile.maxDD / 100) : base;
     let pool: Scored[];
     if (within.length || !profile.maxDD) pool = [...within].sort((a, b) => b.total - a.total);
@@ -617,7 +557,7 @@ function buildBasket(funds: Fund[], profile: Profile, plan: Plan) {
     }
     if (pool.length) {
       used.add(pool[0].fund.code);
-      picks.push({ ...pool[0], slot, category: slot.category, weight: slot.weight, sip: 0, lump: 0, reasons: [], runnerUp: pool[1] || null, cagr: 0 });
+      picks.push({ ...pool[0], slot, category: slot.category, weight: slot.weight, sip: 0, lump: 0, reasons: [], runnerUp: pool[1] || null, cagr: 0, compared: candidates.length });
     } else notes.push(`No ${slot.label} fund is available yet.`);
   }
   const W = picks.reduce((s, p) => s + p.weight, 0) || 1;
@@ -703,27 +643,26 @@ function Stat({ label, value, sub, tone }: { label: string; value: string; sub?:
     </div>
   );
 }
-const SCORE_SEGS = [
-  { k: 'fundamentals' as const, label: 'Fundamentals', max: 35, color: '#3B82F6' },
-  { k: 'policy' as const, label: 'Policy', max: 25, color: '#A78BFA' },
-  { k: 'technical' as const, label: 'Technicals', max: 20, color: '#10B981' },
-  { k: 'overlap' as const, label: 'Low overlap', max: 20, color: '#F59E0B' }
-];
-function ScoreBar({ parts }: { parts: Scored['parts'] }) {
+const PILLAR_COLOR: Record<PillarKey, string> = { consistency: '#3B82F6', riskAdj: '#10B981', downside: '#14B8A6', returns: '#F97316', tracking: '#3B82F6', cost: '#A78BFA', size: '#64748B' };
+const peerText = (q: Quality) => q.peerKey.startsWith('P|') ? 'funds tracking the same index' : q.peerKey === 'ELSS' ? 'ELSS funds' : `${q.peerKey.replace(/^.*\|/, '').replace(/-/g, ' ')} funds`;
+/** Analysis score broken into its pillars (each bar = how the fund ranks among its peers on that pillar), plus policy and overlap adjustments. */
+function ScoreBar({ s }: { s: Scored }) {
+  const pillars = s.q.pillars.filter(p => p.v != null);
   return (
     <div>
-      <div className="flex h-3 w-full gap-0.5 overflow-hidden rounded-full" role="img" aria-label="100-point score breakdown">
-        {SCORE_SEGS.map(s => (
-          <div key={s.k} className="relative h-full bg-line" style={{ flexGrow: s.max, flexBasis: 0 }} title={`${s.label}: ${parts[s.k].toFixed(1)} / ${s.max}`}>
-            <div className="absolute inset-y-0 left-0" style={{ width: `${(100 * parts[s.k]) / s.max}%`, background: s.color }} />
+      <div className="flex h-3 w-full gap-0.5 overflow-hidden rounded-full" role="img" aria-label="Score breakdown">
+        {pillars.map(p => (
+          <div key={p.k} className="relative h-full bg-line" style={{ flexGrow: p.w, flexBasis: 0 }} title={`${PILLAR_LABEL[p.k]}: ${Math.round((p.v as number) * 100)}/100`}>
+            <div className="absolute inset-y-0 left-0" style={{ width: `${(p.v as number) * 100}%`, background: PILLAR_COLOR[p.k] }} />
           </div>
         ))}
       </div>
       <div className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs text-ink2">
-        {SCORE_SEGS.map(s => (
-          <span key={s.k} className="flex min-w-0 items-center gap-1.5"><span className="inline-block h-2 w-2 shrink-0 rounded-sm" style={{ background: s.color }} /><span className="truncate">{s.label}</span><b className="ml-auto tabular-nums text-ink">{parts[s.k].toFixed(0)}/{s.max}</b></span>
+        {pillars.map(p => (
+          <span key={p.k} className="flex min-w-0 items-center gap-1.5"><span className="inline-block h-2 w-2 shrink-0 rounded-sm" style={{ background: PILLAR_COLOR[p.k] }} /><span className="truncate">{PILLAR_LABEL[p.k]}</span><b className="ml-auto tabular-nums text-ink">{Math.round((p.v as number) * 100)}</b></span>
         ))}
       </div>
+      <p className="mt-1.5 text-[11px] text-muted">Ranked against {s.q.peers} {peerText(s.q)}{s.q.bench ? `, benchmark ${BENCH_LABEL[s.q.bench]}` : ''}.{s.policyAdj ? ` Policy ${signed(s.policyAdj)}.` : ''}{s.overlapAdj ? ` Overlap ${signed(s.overlapAdj)}.` : ''}</p>
     </div>
   );
 }
@@ -821,7 +760,7 @@ function Wizard({ profile, onSave, onClose }: { profile: Profile; funds: Fund[];
   const [risk, setRisk] = useState<RiskProfile>(profile.risk);
   const goal = GOALS.find(g => g.id === goalId) || GOALS[0];
   const fixedYears = goalId === 'emergency' || goalId === 'parking';
-  const fixedRisk = !!GOAL_SLOTS[goalId] && goalId !== 'tax';
+  const fixedRisk = FIXED_RISK_GOALS.includes(goalId);
   const min = mode === 'sip' ? 500 : 1000;
   const ok = amount >= min;
   const pickGoal = (g: typeof GOALS[number]) => { setGoalId(g.id); setYears(g.horizon); if (g.risk) setRisk(g.risk); };
@@ -949,7 +888,7 @@ function HomeTab({ profile, basket, plan, onEdit, onOpen }: { profile: Profile; 
                   <div><div className="text-xs text-muted">Lumpsum</div><div className="text-base font-bold tabular-nums">{inr(p.lump)}</div></div>
                   <div className="text-right"><div className="text-xs text-muted">Score</div><div className="text-base font-bold tabular-nums text-accent-text">{p.total.toFixed(0)}<span className="text-xs text-faint">/100</span></div></div>
                 </div>
-                <div className="mt-2"><ScoreBar parts={p.parts} /></div>
+                <div className="mt-2"><ScoreBar s={p} /></div>
                 <ul className="mt-2 space-y-1">{p.reasons.map((r, i) => <li key={i} className="flex gap-2 text-sm text-ink2"><CircleCheck size={15} className="mt-0.5 shrink-0 text-pos" aria-hidden="true" />{r}</li>)}</ul>
                 {p.entry !== 'Good to Deploy' && p.lump > 0 && <p className="mt-2 rounded-lg bg-warn/10 px-3 py-2 text-xs text-warn">Stagger plan: park {inr(p.lump)} in a liquid fund and move about {inr(Math.round(p.lump / 6 / 100) * 100)} a month over 6 months.</p>}
               </article>
@@ -1438,7 +1377,8 @@ function FundDrawer({ fund, scored, plan, existing, keys, loading, onClose }: { 
     const vals = idx.map(i => series.v[i]);
     return { rows, mdd: maxDD(vals), ret: vals.length ? vals[vals.length - 1] / vals[0] - 1 : null };
   }, [series, days]);
-  const pv = planView(fund, plan), m = pv.m, t = fund.liveTech;
+  const pv = planView(fund, plan), m = pv.m, t = fund.liveTech, L = fund.live;
+  const benchName = scored?.q.bench ? BENCH_LABEL[scored.q.bench] : 'Nifty 50';
   const navFmt = (v: number) => '₹' + v.toLocaleString('en-IN', { maximumFractionDigits: v < 100 ? 2 : 1 });
   const exposure = stockExposure(fund, keys);
   const vsExisting = existing.filter(e => e.code !== fund.code).map(e => ({ e, o: overlap(fund, e) })).sort((a, b) => b.o.pct - a.o.pct);
@@ -1459,14 +1399,22 @@ function FundDrawer({ fund, scored, plan, existing, keys, loading, onClose }: { 
               <span className="text-xs text-muted">NAV {fmtDate(fund.navDate)} · {fund.histSource === 'live' ? 'live' : loading ? 'loading live data…' : fund.origin === 'universe' ? 'all-AMC snapshot' : 'built-in'}</span>
             </div>
           </div>
-          {scored && <Card title="100-point score" icon={Gauge}><ScoreBar parts={scored.parts} />{scored.limited && <p className="mt-2 text-xs text-warn">{scored.estimated ? `No holdings data, so policy and overlap use the ${fund.category} average.` : 'No holdings data: policy and overlap are neutral.'} Upload its monthly portfolio for an exact score.</p>}</Card>}
+          {scored && scored.q.peers > 0 && <Card title="Fund analysis score" icon={Gauge}><ScoreBar s={scored} />
+            <ul className="mt-2 space-y-1 text-xs text-ink2">{explainQuality(toInput(fund, plan), scored.q).map(r => <li key={r}>• {r}</li>)}</ul>
+            {scored.limited && <p className="mt-2 text-xs text-muted">No holdings data, so policy fit and overlap are not scored. Upload its monthly portfolio to add them.</p>}</Card>}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             <Stat label="AUM" value={crore(fund.aum)} /><Stat label="Expense ratio" value={isNum(pv.er) ? `${num(pv.er)}%` : '—'} sub={plan + (pv.modelled ? ' (modelled)' : '')} />
             <Stat label="1Y CAGR" value={pct(m.cagr1)} tone={isNum(m.cagr1) ? (m.cagr1 >= 0 ? 'pos' : 'neg') : undefined} /><Stat label="3Y CAGR" value={pct(m.cagr3)} /><Stat label="5Y CAGR" value={pct(m.cagr5)} />
-            <Stat label="Rolling 1Y avg" value={pct(m.roll1)} sub="last 3 yrs" /><Stat label="Alpha" value={pct(m.alpha, 1, true)} sub="vs Nifty 50" tone={isNum(m.alpha) ? (m.alpha >= 0 ? 'pos' : 'neg') : undefined} />
+            <Stat label="Rolling 1Y avg" value={pct(m.roll1)} sub="last 3 yrs" /><Stat label="Alpha" value={pct(m.alpha, 1, true)} sub={`vs ${benchName}`} tone={isNum(m.alpha) ? (m.alpha >= 0 ? 'pos' : 'neg') : undefined} />
             <Stat label="Beta" value={num(fund.live.beta)} /><Stat label="Sharpe" value={num(fund.live.sharpe)} sub="rf 6.8%" /><Stat label="Sortino" value={num(fund.live.sortino)} />
             <Stat label="Std deviation" value={pct(fund.live.sd)} sub="annualised" /><Stat label="Max drawdown" value={pct(fund.live.mdd)} sub="3 years" tone="neg" />
+            <Stat label="Rolling 3Y median" value={pct(L.roll3)} sub={`worst ${pct(L.roll3Min)}`} /><Stat label="Beat benchmark" value={pct(L.rollHit, 0)} sub="of 1-yr periods" />
+            <Stat label="Beat over 3 yrs" value={pct(L.roll3Beat, 0)} sub="of 3-yr periods" /><Stat label="Up / down capture" value={isNum(L.upCap) && isNum(L.downCap) ? `${Math.round(L.upCap * 100)} / ${Math.round(L.downCap * 100)}` : '—'} sub={`% of ${benchName}`} />
+            <Stat label="Information ratio" value={num(L.ir)} /><Stat label="Tracking error" value={pct(L.te)} sub="annualised" />
+            <Stat label="5Y max drawdown" value={pct(L.mdd5)} sub={L.recov === 120 ? 'not yet recovered' : isNum(L.recov) && L.recov > 0 ? `recovered in ${Math.round(L.recov)} mo` : undefined} tone="neg" />
+            <Stat label="Track record" value={isNum(L.age) ? `${L.age >= 7 && fund.origin !== 'universe' ? '7+' : L.age.toFixed(1)} yrs` : '—'} />
           </div>
+          {fund.managers && <p className="text-xs text-muted">Fund managers: {fund.managers}</p>}
           <p className="text-xs text-muted">Metrics: {fund.metricsSource === 'live' ? 'computed on the phone from live MFapi.in NAVs' : fund.metricsSource === 'mixed' ? `live where history allows, snapshot (${fmtDate(fund.asOf || SAMPLE_NAV_DATE)}) otherwise` : `snapshot from ${fmtDate(fund.asOf || SAMPLE_NAV_DATE)}${loading ? ' – loading live NAVs…' : ' – live once its NAV history loads'}`}.</p>
           <Card title="NAV & moving averages" icon={ChartLine} right={<span className="text-xs text-muted">{range} <b className={isNum(view.ret) && view.ret >= 0 ? 'text-pos' : 'text-neg'}>{pct(view.ret, 1, true)}</b></span>}>
             <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -1591,7 +1539,12 @@ export default function App() {
   const seeds = useMemo(() => {
     const custom = customSeeds.filter(c => !BUILTIN_CODES.has(c.code)).map(c => ({ ...c, origin: 'added' as const }));
     const skip = new Set([...BUILTIN_CODES, ...custom.map(c => c.code)]);
-    return [...SAMPLE_FUNDS.map(f => ({ ...f, origin: 'builtin' as const, eligible: true })), ...custom, ...(universe ? seedsFromUniverse(universe, skip) : [])];
+    const uni = universe ? new Map(universe.rows.map(r => [r[0], r])) : null;
+    const builtin = SAMPLE_FUNDS.map(f => {
+      const r = uni?.get(f.code), um = r ? unpackMetrics(r[8]) : null, fx = r?.[10];
+      return { ...f, origin: 'builtin' as const, eligible: true, metrics: um ? { ...um, ...(f.metrics || {}) } : f.metrics, managers: fx ? fx[3] || undefined : undefined };
+    });
+    return [...builtin, ...custom, ...(universe ? seedsFromUniverse(universe, skip) : [])];
   }, [customSeeds, universe]);
   const funds = useMemo(() => assembleFunds(seeds, navCache, uploads), [seeds, navCache, uploads]);
   const basket = useMemo(() => buildBasket(funds, profile, plan), [funds, profile, plan]);

@@ -7,7 +7,22 @@
 export type Category = 'Large Cap' | 'Flexi Cap' | 'Mid Cap' | 'Small Cap' | 'Hybrid' | 'Debt' | 'Other';
 export type Trend = 'Bullish' | 'Neutral' | 'Bearish';
 export interface HoldingRow { stock: string; isin?: string | null; sector: string; weight: number }
-export interface Metrics { cagr1: number | null; cagr3: number | null; cagr5: number | null; roll1: number | null; alpha: number | null; beta: number | null; sharpe: number | null; sortino: number | null; sd: number | null; mdd: number | null }
+export interface Metrics {
+  cagr1: number | null; cagr3: number | null; cagr5: number | null; roll1: number | null; alpha: number | null; beta: number | null; sharpe: number | null; sortino: number | null; sd: number | null; mdd: number | null;
+  /** Long-window analysis (all optional; computed from up to 7 years of NAVs against the category benchmark). */
+  /** median and worst rolling 3-year CAGR, monthly windows */
+  roll3?: number | null; roll3Min?: number | null;
+  /** share of rolling 1-year and 3-year windows in which the fund beat its benchmark */
+  rollHit?: number | null; roll3Beat?: number | null;
+  /** up- and down-market capture vs the benchmark (1 = moves exactly with it) */
+  upCap?: number | null; downCap?: number | null;
+  /** information ratio and tracking error vs the benchmark (annualised) */
+  ir?: number | null; te?: number | null;
+  /** worst fall over 5 years and months taken to recover from it (120 = not yet recovered) */
+  mdd5?: number | null; recov?: number | null;
+  /** years of NAV history available */
+  age?: number | null;
+}
 export interface Technicals { dma50: number | null; dma200: number | null; rsi: number | null; trend: Trend; mdd1y: number | null }
 export interface MarketCap { large: number; mid: number; small: number; cash: number; debt: number; other: number }
 export interface FundSeed {
@@ -23,6 +38,8 @@ export interface FundSeed {
   /** latest NAV and its date from the universe snapshot, shown until live history loads */
   snapNav?: number | null;
   snapDate?: string;
+  /** fund managers from the universe file's factsheet data */
+  managers?: string;
 }
 export interface PolicyDef { label: string; group: 'domestic' | 'global'; sectors: Record<string, number>; cap?: { large?: number; mid?: number; small?: number }; blurb: string }
 export interface Headline { source: string; published: string; title: string; url: string; policyKey: string | null }
