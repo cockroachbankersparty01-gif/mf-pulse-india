@@ -20,7 +20,7 @@ import {
 import type { Category, FundSeed, HoldingRow, Metrics, Technicals, Trend, PolicyDef } from './sampleData';
 import {
   BENCH_LABEL, BUCKET_FROM_CODE, FIXED_RISK_GOALS, METRIC_KEYS, PILLAR_LABEL, blueprint, classifyScheme, clamp, computeLive, dayNum, debtDuration, explainQuality,
-  isLiquidLike, isNum, isoOf, kindFor, maxDD, mean, mergeSmallSlots, normalizeAmc, qualityScores, shortName, sma, toDaily, unpackMetrics, unpackTech
+  isLiquidLike, isNum, isoOf, kindFor, maxDD, mergeSmallSlots, normalizeAmc, qualityScores, shortName, sma, toDaily, unpackMetrics, unpackTech
 } from './engine';
 import type { GoalKey, NavPoint, PillarKey, Quality, RiskLevel, ScoreInput, SlotDef, UniverseFile } from './engine';
 
