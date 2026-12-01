@@ -1,0 +1,32 @@
+name: Web preview
+
+# Builds the web app on any branch except main (main builds the APK instead),
+# so a change can be checked in a browser before it ships to the phone.
+on:
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+
+jobs:
+  preview:
+    name: Build web preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        run: if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+      - name: Type-check
+        run: npm run typecheck
+      - name: Build the all-AMC fund universe (best effort)
+        run: node scripts/build-universe.mjs || echo "::warning::Fund universe step failed; preview uses the built-in funds."
+      - name: Build
+        run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-preview
+          path: dist
+          if-no-files-found: error

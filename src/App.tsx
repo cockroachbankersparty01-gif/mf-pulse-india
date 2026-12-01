@@ -5,7 +5,7 @@ import {
   RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar
 } from 'recharts';
 import {
-  Activity, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Building2, Car, ChartLine, ChevronLeft, ChevronRight, CircleCheck, Clock,
+  Activity, ArrowDownRight, ArrowUpRight, Building2, Car, ChartLine, ChevronLeft, ChevronRight, CircleCheck, Clock,
   Database, ExternalLink, FileUp, Filter, Gauge, GitCompare, Globe, GraduationCap, House, IndianRupee, Landmark, Layers, LoaderCircle, Moon,
   Newspaper, Plus, Radar as RadarIcon, ReceiptIndianRupee, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Sunset, Target,
   Trash2, TrendingDown, TrendingUp, TriangleAlert, Umbrella, Wallet, X, Zap
@@ -118,7 +118,6 @@ const GOAL_SLOTS: Partial<Record<GoalId, { slots: Slot[]; note: string }>> = {
     note: 'Built for withdrawals: keep the monthly SWP at or below the basket’s long-run return so the corpus lasts.'
   }
 };
-const DD_LIMITS = [{ v: 10, label: '10%', sub: 'Capital first' }, { v: 20, label: '20%', sub: 'Mild dips' }, { v: 30, label: '30%', sub: 'Equity-like' }, { v: 40, label: '40%', sub: 'High tolerance' }, { v: 0, label: 'No limit', sub: 'Returns first' }];
 const DEFAULT_PROFILE: Profile = {
   goal: 'wealth', target: 10000000, horizon: 10, sip: 25000, lumpsum: 200000, existing: [BENCHMARK_CODE],
   risk: 'Moderate', maxEr: 2.0, maxDD: 0, amcs: [], policies: ['rbi_rate_hike', 'fed_rate_hike'], done: false
@@ -578,6 +577,7 @@ function goalSlots(p: Profile): { slots: Slot[]; risk: RiskProfile; notes: strin
   const notes: string[] = [];
   let risk: RiskProfile = p.risk;
   if (p.horizon < 3 && risk !== 'Conservative') { risk = 'Conservative'; notes.push('Under 3 years, the basket is built as Conservative whatever risk level you pick.'); }
+  else if (p.horizon < 5 && risk === 'Aggressive') { risk = 'Moderate'; notes.push('Under 5 years, small caps are too volatile, so the basket is built as Medium risk.'); }
   if (p.maxDD && p.maxDD <= 10 && risk !== 'Conservative') { risk = 'Conservative'; notes.push(`Your ${p.maxDD}% drawdown limit caps the risk level at Conservative.`); }
   else if (p.maxDD && p.maxDD <= 20 && risk === 'Aggressive') { risk = 'Moderate'; notes.push(`Your ${p.maxDD}% drawdown limit caps the risk level at Moderate.`); }
   const slots = (Object.entries(TEMPLATES[risk]) as Array<[Category, number]>).map(([category, weight]) => ({ key: category, label: category, category, weight }));
@@ -806,156 +806,96 @@ function togglePolicy(list: string[], k: string): string[] {
   return a;
 }
 /* =============================== wizard =============================== */
-const STEPS = ['Purpose', 'Target & Timeline', 'Guardrails & Policy'];
-const STEP_TITLES = ['What is this money working for?', 'How much, and by when?', 'Set your guardrails'];
-function MoneyField({ label, value, onChange, step, hint }: { label: string; value: number; onChange: (v: number) => void; step: number; hint?: string }) {
-  return (
-    <label className="block text-xs font-semibold text-muted">{label}
-      <div className="relative mt-1.5">
-        <IndianRupee size={15} className="absolute left-3 top-3.5 text-faint" aria-hidden="true" />
-        <input type="number" inputMode="numeric" min={0} step={step} value={value} onChange={e => onChange(Math.max(0, Math.round(Number(e.target.value) || 0)))}
-          className="w-full rounded-2xl border border-line bg-card2 py-3 pl-9 pr-3 text-base font-semibold tabular-nums text-ink focus:outline-none focus:ring-2 focus:ring-accent" />
-      </div>
-      <span className="mt-1 block font-normal text-faint">{hint ?? inrShort(value)}</span>
-    </label>
-  );
-}
-function Wizard({ profile, funds, step, setStep, onSave, onClose }: { profile: Profile; funds: Fund[]; step: number; setStep: (n: number) => void; onSave: (p: Profile) => void; onClose: () => void }) {
-  const [draft, setDraft] = useState<Profile>(profile);
-  const [q, setQ] = useState('');
-  const [amcQ, setAmcQ] = useState('');
-  const set = <K extends keyof Profile>(k: K, v: Profile[K]) => setDraft(d => ({ ...d, [k]: v }));
-  const amcs = useMemo(() => [...new Set(funds.map(f => f.amc).filter(a => a && a !== '—'))].sort((a, b) => a.localeCompare(b)), [funds]);
-  const goal = GOALS.find(g => g.id === draft.goal) || GOALS[0];
-  const fixed = !!GOAL_SLOTS[draft.goal];
-  const owned = draft.existing.map(c => funds.find(f => f.code === c)).filter((f): f is Fund => !!f);
-  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = q.trim().length >= 2 ? funds.filter(f => !draft.existing.includes(f.code) && words.every(w => `${f.name} ${f.short} ${f.amc}`.toLowerCase().includes(w))).slice(0, 25) : [];
-  const pickGoal = (g: typeof GOALS[number]) => setDraft(d => ({ ...d, goal: g.id, horizon: g.horizon, risk: g.risk ?? (GOALS.find(x => x.id === d.goal)?.risk ? 'Moderate' : d.risk) }));
-  const scrollRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { scrollRef.current?.scrollTo({ top: 0 }); }, [step]);
-  const nextLabel = step < 2 ? 'Continue' : 'Build my blueprint';
+/** One-screen planner: the user picks only purpose, amount, years and risk; everything else is automatic. */
+const RISK_COPY: Record<RiskProfile, { label: string; sub: string }> = {
+  Conservative: { label: 'Low', sub: 'Safety first' },
+  Moderate: { label: 'Medium', sub: 'Some swings OK' },
+  Aggressive: { label: 'High', sub: 'Max growth' }
+};
+const AMOUNT_PRESETS = { sip: [2000, 5000, 10000, 25000], lump: [50000, 100000, 500000, 1000000] };
+function Wizard({ profile, onSave, onClose }: { profile: Profile; funds: Fund[]; step: number; setStep: (n: number) => void; onSave: (p: Profile) => void; onClose: () => void }) {
+  const [goalId, setGoalId] = useState<GoalId>(profile.goal);
+  const [mode, setMode] = useState<'sip' | 'lump'>(profile.sip === 0 && profile.lumpsum > 0 ? 'lump' : 'sip');
+  const [amount, setAmount] = useState<number>(profile.sip === 0 && profile.lumpsum > 0 ? profile.lumpsum : profile.sip || 10000);
+  const [years, setYears] = useState<number>(profile.horizon);
+  const [risk, setRisk] = useState<RiskProfile>(profile.risk);
+  const goal = GOALS.find(g => g.id === goalId) || GOALS[0];
+  const fixedYears = goalId === 'emergency' || goalId === 'parking';
+  const fixedRisk = !!GOAL_SLOTS[goalId] && goalId !== 'tax';
+  const min = mode === 'sip' ? 500 : 1000;
+  const ok = amount >= min;
+  const pickGoal = (g: typeof GOALS[number]) => { setGoalId(g.id); setYears(g.horizon); if (g.risk) setRisk(g.risk); };
+  const save = () => {
+    if (!ok) return;
+    onSave({
+      ...profile, goal: goalId, horizon: fixedYears ? goal.horizon : years, risk: fixedRisk ? goal.risk ?? risk : risk,
+      sip: mode === 'sip' ? amount : 0, lumpsum: mode === 'lump' ? amount : 0,
+      target: 0, maxDD: 0, maxEr: 2.5, amcs: [], done: true
+    });
+  };
+  const btn = (sel: boolean) => cx('rounded-2xl border text-left transition-colors', sel ? 'border-accent bg-accent/10 ring-1 ring-accent' : 'border-line bg-card2 active:bg-line');
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-bg">
       <div className="pt-safe border-b border-white/5 bg-[#090D16]">
         <div className="mx-auto flex h-16 max-w-xl items-center gap-3 px-4">
           <div className="min-w-0 flex-1"><Brand size="sm" /></div>
-          <button type="button" onClick={onClose} aria-label="Close" className="rounded-xl border border-white/10 bg-card/5 p-2 text-gray-300"><X size={18} /></button>
+          {profile.done && <button type="button" onClick={onClose} aria-label="Close" className="rounded-xl border border-white/10 bg-card/5 p-2 text-gray-300"><X size={18} /></button>}
         </div>
       </div>
-      <div ref={scrollRef} className="flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-xl px-4 pb-10 pt-5">
-          <div className="flex justify-center">
-            <span className="inline-flex items-center gap-2 rounded-full border border-accent/30 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent-text"><Sparkles size={14} aria-hidden="true" />Personal Goal-Based Quantitative Engine</span>
+      <div className="flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-xl space-y-4 px-4 pb-32 pt-5">
+          <div>
+            <h1 className="text-[26px] font-extrabold leading-tight tracking-tight text-ink">Plan my investment</h1>
+            <p className="mt-1 text-sm text-muted">Answer four questions. Live NAVs, fund ranking, allocation and amounts are worked out for you.</p>
           </div>
-          <h1 className="mt-4 text-center text-[26px] font-extrabold leading-tight tracking-tight text-ink">{STEP_TITLES[step]}</h1>
-          <p className="mx-auto mt-2 max-w-md text-center text-sm leading-relaxed text-muted">Feed your exact goal, timeline, drawdown limit, and macro view for a tailored Indian MF blueprint.</p>
-          <div className="mt-5 grid grid-cols-3 gap-2">
-            {STEPS.map((label, i) => (
-              <button key={label} type="button" disabled={i > step} onClick={() => setStep(i)} aria-current={i === step ? 'step' : undefined}
-                className={cx('rounded-full px-2 py-2 text-xs font-semibold leading-tight transition-colors', i === step ? 'bg-accent text-accent-ink' : i < step ? 'border border-accent/40 bg-accent/10 text-accent-text' : 'border border-line bg-card2 text-muted')}>
-                {i + 1}. {label}
-              </button>
-            ))}
-          </div>
-          <section className="mt-5 rounded-3xl border border-line bg-card p-5">
-            {step === 0 && <>
-              <h2 className="text-lg font-bold leading-snug text-ink">Select the primary purpose of your investment</h2>
-              <div className="mt-4 grid grid-cols-2 gap-3">
-                {GOALS.map(g => {
-                  const sel = draft.goal === g.id;
-                  return (
-                    <button key={g.id} type="button" onClick={() => pickGoal(g)} aria-pressed={sel}
-                      className={cx('flex min-h-[148px] flex-col items-start gap-3 rounded-2xl border p-4 text-left transition-colors', sel ? 'border-accent bg-accent/10 ring-1 ring-accent' : 'border-line bg-card2 active:bg-line')}>
-                      <span className={cx('flex h-11 w-11 items-center justify-center rounded-xl', sel ? 'bg-accent text-accent-ink' : 'bg-accent/10 text-accent-text')}><g.icon size={20} aria-hidden="true" /></span>
-                      <span><span className="block text-[15px] font-bold leading-snug text-ink">{g.label}</span><span className="mt-1 block text-xs leading-snug text-muted">{g.sub}</span></span>
-                    </button>
-                  );
-                })}
-              </div>
-            </>}
-            {step === 1 && <div className="space-y-5">
-              <div className="flex items-center gap-3 rounded-2xl border border-accent/30 bg-accent/10 p-3">
-                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-ink"><goal.icon size={19} aria-hidden="true" /></span>
-                <div className="min-w-0"><div className="text-sm font-bold text-ink">{goal.label}</div><div className="text-xs text-muted">{goal.sub}</div></div>
-              </div>
-              <MoneyField label="Target amount" value={draft.target} step={100000} onChange={v => set('target', v)} />
-              <label className="block text-xs font-semibold text-muted">
-                <span className="flex justify-between">Time horizon <b className="text-ink">{draft.horizon} {draft.horizon === 1 ? 'year' : 'years'}</b></span>
-                <input type="range" min={1} max={30} value={draft.horizon} onChange={e => set('horizon', Number(e.target.value))} className="mt-3 w-full accent-emerald-500" aria-label="Time horizon in years" />
-                <span className="flex justify-between font-normal text-faint"><span>1</span><span>30</span></span>
-              </label>
-              <div className="grid grid-cols-2 gap-3">
-                <MoneyField label="Monthly SIP" value={draft.sip} step={500} onChange={v => set('sip', v)} />
-                <MoneyField label="Lumpsum now" value={draft.lumpsum} step={10000} onChange={v => set('lumpsum', v)} />
-              </div>
-              <div>
-                <div className="text-sm font-semibold text-ink">Funds you already hold</div>
-                <p className="mt-0.5 text-xs text-muted">Used for the overlap check and left out of new picks. Search any AMC's scheme.</p>
-                {owned.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">{owned.map(f => (
-                  <button key={f.code} type="button" onClick={() => set('existing', draft.existing.filter(c => c !== f.code))} className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1 text-xs font-semibold text-accent-text">{f.short}<X size={12} aria-hidden="true" /><span className="sr-only">Remove</span></button>
-                ))}</div>}
-                <div className="relative mt-2">
-                  <Search size={15} className="absolute left-3 top-3 text-faint" aria-hidden="true" />
-                  <input value={q} onChange={e => setQ(e.target.value)} placeholder="Type 2+ letters, e.g. parag, axis small" aria-label="Search your funds"
-                    className="w-full rounded-2xl border border-line bg-card2 py-2.5 pl-9 pr-3 text-sm text-ink placeholder:text-faint focus:outline-none focus:ring-2 focus:ring-accent" />
-                </div>
-                {matches.length > 0 && <div className="mt-2 max-h-64 divide-y divide-line2 overflow-y-auto rounded-2xl border border-line">{matches.map(f => (
-                  <button key={f.code} type="button" onClick={() => { set('existing', [...draft.existing, f.code]); setQ(''); }} className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm active:bg-card2">
-                    <span className="min-w-0 flex-1"><span className="block truncate text-ink">{f.short}</span><span className="block truncate text-xs text-muted">{f.amc} · {f.sub || f.category}</span></span><Plus size={16} className="text-accent-text" aria-hidden="true" />
-                  </button>
-                ))}</div>}
-              </div>
-            </div>}
-            {step === 2 && <div className="space-y-6">
-              <div>
-                <div className="text-sm font-semibold text-ink">Risk profile</div>
-                {fixed ? <p className="mt-2 rounded-2xl border border-line bg-card2 p-3 text-xs text-muted">{goal.label} uses its own recipe: {GOAL_SLOTS[draft.goal]?.slots.map(x => `${x.label} ${x.weight}%`).join(' · ')}.</p> : (
-                  <div className="mt-2 space-y-2">{RISK_PROFILES.map(r => (
-                    <button key={r} type="button" onClick={() => set('risk', r)} aria-pressed={draft.risk === r}
-                      className={cx('w-full rounded-2xl border p-3 text-left transition-colors', draft.risk === r ? 'border-accent bg-accent/10 ring-1 ring-accent' : 'border-line bg-card2')}>
-                      <div className="text-sm font-bold text-ink">{r}</div>
-                      <div className="text-xs text-muted">{Object.entries(TEMPLATES[r]).map(([c, w]) => `${c} ${w}%`).join(' · ')}</div>
-                    </button>
-                  ))}</div>
-                )}
-              </div>
-              <div>
-                <div className="flex items-center gap-1.5 text-sm font-semibold text-ink"><TriangleAlert size={15} className="text-warn" aria-hidden="true" />Maximum drawdown you can sit through</div>
-                <p className="mt-0.5 text-xs text-muted">Picks must have fallen less than this from a peak over the last 3 years.</p>
-                <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-5">{DD_LIMITS.map(d => (
-                  <button key={d.v} type="button" onClick={() => set('maxDD', d.v)} aria-pressed={draft.maxDD === d.v}
-                    className={cx('rounded-2xl border px-2 py-2.5 text-center transition-colors', draft.maxDD === d.v ? 'border-accent bg-accent/10 ring-1 ring-accent' : 'border-line bg-card2')}>
-                    <div className="text-sm font-bold text-ink">{d.v ? `−${d.label}` : d.label}</div><div className="text-[11px] text-muted">{d.sub}</div>
-                  </button>
-                ))}</div>
-              </div>
-              <label className="block text-sm font-semibold text-ink">
-                <span className="flex justify-between">Maximum expense ratio <b className="tabular-nums">{draft.maxEr.toFixed(2)}%</b></span>
-                <input type="range" min={0.3} max={2.5} step={0.05} value={draft.maxEr} onChange={e => set('maxEr', Number(e.target.value))} className="mt-3 w-full accent-emerald-500" aria-label="Maximum expense ratio" />
-              </label>
-              <div>
-                <div className="text-sm font-semibold text-ink">Preferred AMCs <span className="font-normal text-muted">(optional · {amcs.length} available)</span></div>
-                {draft.amcs.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">{draft.amcs.map(a => <Chip key={a} active onClick={() => set('amcs', draft.amcs.filter(x => x !== a))}>{a} ✕</Chip>)}</div>}
-                <input value={amcQ} onChange={e => setAmcQ(e.target.value)} placeholder="Filter AMCs" aria-label="Filter AMCs"
-                  className="mt-2 w-full rounded-2xl border border-line bg-card2 px-3 py-2 text-sm text-ink placeholder:text-faint focus:outline-none focus:ring-2 focus:ring-accent" />
-                <div className="mt-2 flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">{amcs.filter(a => !draft.amcs.includes(a) && a.toLowerCase().includes(amcQ.trim().toLowerCase())).map(a => <Chip key={a} active={false} onClick={() => set('amcs', [...draft.amcs, a])}>{a}</Chip>)}</div>
-              </div>
-              <div>
-                <div className="mb-2 text-sm font-semibold text-ink">Your policy view</div>
-                <PolicyChips active={draft.policies} onToggle={k => set('policies', togglePolicy(draft.policies, k))} />
-              </div>
-            </div>}
-            <div className="mt-6 flex items-center justify-between gap-3 border-t border-line pt-4">
-              <button type="button" onClick={() => (step > 0 ? setStep(step - 1) : onClose())} className="flex items-center gap-2 rounded-2xl px-3 py-3 text-sm font-semibold text-muted active:bg-card2">
-                <ArrowLeft size={16} aria-hidden="true" />{step > 0 ? 'Back' : 'Cancel'}
-              </button>
-              <button type="button" onClick={() => (step < 2 ? setStep(step + 1) : onSave({ ...draft, done: true }))}
-                className="flex items-center gap-2 rounded-2xl bg-accent px-6 py-3 text-sm font-bold text-accent-ink shadow-lg shadow-emerald-500/20 active:bg-accent/90">
-                {nextLabel}<ArrowRight size={16} aria-hidden="true" />
-              </button>
+          <section className="rounded-3xl border border-line bg-card p-4">
+            <h2 className="text-sm font-bold text-ink">1. Purpose</h2>
+            <div className="mt-3 grid grid-cols-3 gap-2">
+              {GOALS.map(g => (
+                <button key={g.id} type="button" onClick={() => pickGoal(g)} aria-pressed={goalId === g.id} className={cx(btn(goalId === g.id), 'flex min-h-[92px] flex-col items-start gap-2 p-3')}>
+                  <g.icon size={18} className="text-accent-text" aria-hidden="true" />
+                  <span className="text-[13px] font-bold leading-tight text-ink">{g.label}</span>
+                </button>
+              ))}
             </div>
           </section>
+          <section className="rounded-3xl border border-line bg-card p-4">
+            <h2 className="text-sm font-bold text-ink">2. Amount</h2>
+            <div className="mt-3"><Segmented options={['Monthly SIP', 'One-time']} value={mode === 'sip' ? 'Monthly SIP' : 'One-time'} onChange={v => { const m = v === 'Monthly SIP' ? 'sip' : 'lump'; setMode(m); setAmount(m === 'sip' ? 10000 : 100000); }} /></div>
+            <div className="relative mt-3">
+              <IndianRupee size={20} className="absolute left-3 top-4 text-faint" aria-hidden="true" />
+              <input type="number" inputMode="numeric" min={min} step={mode === 'sip' ? 500 : 1000} value={amount || ''} aria-label="Amount in rupees"
+                onChange={e => setAmount(Math.max(0, Math.round(Number(e.target.value) || 0)))}
+                className="w-full rounded-2xl border border-line bg-card2 py-3 pl-10 pr-3 text-2xl font-extrabold tabular-nums text-ink focus:outline-none focus:ring-2 focus:ring-accent" />
+            </div>
+            <div className="mt-1 text-xs text-muted">{ok ? `${inrShort(amount)} ${mode === 'sip' ? 'every month' : 'once'}` : `Minimum ${inr(min)}`}</div>
+            <div className="mt-2 flex flex-wrap gap-1.5">{AMOUNT_PRESETS[mode].map(v => <Chip key={v} active={amount === v} onClick={() => setAmount(v)}>{inrShort(v)}</Chip>)}</div>
+          </section>
+          <section className={cx('rounded-3xl border border-line bg-card p-4', fixedYears && 'opacity-50')}>
+            <h2 className="flex justify-between text-sm font-bold text-ink">3. Years <span className="text-lg tabular-nums">{fixedYears ? 'Any time' : `${years} ${years === 1 ? 'yr' : 'yrs'}`}</span></h2>
+            <input type="range" min={1} max={30} value={years} disabled={fixedYears} onChange={e => setYears(Number(e.target.value))} className="mt-3 w-full accent-emerald-500" aria-label="Years" />
+            <div className="flex justify-between text-xs text-faint"><span>1</span><span>30</span></div>
+            {fixedYears && <p className="mt-1 text-xs text-muted">{goal.label} money must stay available, so years don't apply.</p>}
+          </section>
+          <section className={cx('rounded-3xl border border-line bg-card p-4', fixedRisk && 'opacity-50')}>
+            <h2 className="text-sm font-bold text-ink">4. Risk appetite</h2>
+            <div className="mt-3 grid grid-cols-3 gap-2">
+              {RISK_PROFILES.map(r => (
+                <button key={r} type="button" disabled={fixedRisk} onClick={() => setRisk(r)} aria-pressed={risk === r} className={cx(btn(risk === r), 'p-3')}>
+                  <div className="text-sm font-bold text-ink">{RISK_COPY[r].label}</div><div className="text-[11px] leading-tight text-muted">{RISK_COPY[r].sub}</div>
+                </button>
+              ))}
+            </div>
+            {fixedRisk && <p className="mt-2 text-xs text-muted">{goal.label} uses a fixed low-risk mix.</p>}
+          </section>
+        </div>
+      </div>
+      <div className="pb-safe border-t border-line bg-bg">
+        <div className="mx-auto max-w-xl px-4 py-3">
+          <button type="button" disabled={!ok} onClick={save}
+            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-accent px-6 py-4 text-base font-bold text-accent-ink shadow-lg shadow-emerald-500/20 active:bg-accent/90 disabled:opacity-50">
+            <Sparkles size={18} aria-hidden="true" />Build my plan
+          </button>
         </div>
       </div>
     </div>
@@ -967,6 +907,7 @@ function HomeTab({ profile, basket, plan, onEdit, onOpen }: { profile: Profile; 
   const goal = GOALS.find(g => g.id === profile.goal) || GOALS[0];
   const proj = futureValue(profile.sip, profile.lumpsum, basket.planning, profile.horizon);
   const need = requiredSip(profile.target, profile.lumpsum, basket.planning, profile.horizon);
+  const auto = profile.target <= 0;
   const onTrack = proj.value >= profile.target;
   const ct = useContext(ChartCtx);
   const donut = basket.picks.map(p => ({ name: p.slot.label, value: Math.round(p.weight * 1000) / 10, fill: CAT_COLOR[p.category] }));
@@ -978,13 +919,14 @@ function HomeTab({ profile, basket, plan, onEdit, onOpen }: { profile: Profile; 
         <div className="flex items-center gap-3">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent/10 text-accent-text"><goal.icon size={22} /></div>
           <div className="min-w-0">
-            <div className="text-base font-bold text-ink">{goal.label}: {inrShort(profile.target)} in {profile.horizon} yrs</div>
+            <div className="text-base font-bold text-ink">{goal.label}: {auto ? `${inrShort(profile.sip || profile.lumpsum)}${profile.sip ? '/month' : ' once'} for` : `${inrShort(profile.target)} in`} {profile.horizon} yrs</div>
             <div className="text-xs text-muted">{inr(profile.sip)}/month + {inrShort(profile.lumpsum)} now · {basket.fixed ? 'goal recipe' : `${basket.risk}${basket.downgraded ? ' (capped)' : ''}`}{profile.maxDD ? ` · max drawdown ${profile.maxDD}%` : ''} · {plan}</div>
           </div>
         </div>
         <div className="mt-3 grid grid-cols-2 gap-2">
           <Stat label="Projected corpus" value={inrShort(proj.value)} sub={`at ${pct(basket.planning)} a year`} tone={onTrack ? 'pos' : 'neg'} />
-          <Stat label={onTrack ? 'Status' : 'SIP needed'} value={onTrack ? 'On track' : inr(Math.ceil(need / 100) * 100)} sub={onTrack ? `${inrShort(proj.value - profile.target)} ahead` : `${inr(Math.ceil((need - profile.sip) / 100) * 100)}/mo more`} tone={onTrack ? 'pos' : 'neg'} />
+          {auto ? <Stat label="In today's money" value={inrShort(proj.value / Math.pow(1.06, profile.horizon))} sub={`invested ${inrShort(proj.invested)} · 6% inflation`} />
+          : <Stat label={onTrack ? 'Status' : 'SIP needed'} value={onTrack ? 'On track' : inr(Math.ceil(need / 100) * 100)} sub={onTrack ? `${inrShort(proj.value - profile.target)} ahead` : `${inr(Math.ceil((need - profile.sip) / 100) * 100)}/mo more`} tone={onTrack ? 'pos' : 'neg'} />}
         </div>
         <p className="mt-2 text-xs text-muted">Planning return uses long-run category assumptions (large cap 11%, flexi 12%, mid 13%, small 14%, hybrid 9.5%, debt 7%), not recent returns.</p>
       </Card>
