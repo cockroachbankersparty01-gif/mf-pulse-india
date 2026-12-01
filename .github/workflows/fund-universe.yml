@@ -6,11 +6,18 @@ name: Fund universe data
 # Where the result goes:
 #  - the "data" branch of this (public) repository, as universe.json – the app downloads it on launch,
 #    so rankings refresh without reinstalling. The branch is replaced each week, so it stays tiny;
+#  - the public repository <owner>/mf-pulse-data (universe.json on main), when the DATA_REPO_TOKEN secret is set –
+#    the app's first choice, so it keeps working even if this repository is made private;
 #  - the "fund-universe" pre-release, as a downloadable copy.
 on:
   schedule:
     - cron: '30 0 * * 6'   # Saturday 06:00 IST
   workflow_dispatch:
+    inputs:
+      publish_only:
+        description: 'Skip the rebuild and re-publish the last universe.json (for testing the publishing steps)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -20,6 +27,9 @@ jobs:
     name: Build universe.json
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    env:
+      DATA_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+      PUBLISH_ONLY: ${{ inputs.publish_only || false }}
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -30,12 +40,21 @@ jobs:
           node-version: 20
 
       - name: Install dependencies
+        if: env.PUBLISH_ONLY != 'true'
         run: if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
 
       - name: Build the all-AMC fund universe
+        if: env.PUBLISH_ONLY != 'true'
         run: node scripts/build-universe.mjs
 
+      - name: Reuse the last published universe.json
+        if: env.PUBLISH_ONLY == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: mkdir -p public && gh release download fund-universe -p universe.json -D public --clobber
+
       - name: Publish on the fund-universe pre-release
+        if: env.PUBLISH_ONLY != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -60,3 +79,16 @@ jobs:
           git add . && git commit -q -m "Weekly fund ranking $(date -u +%F)"
           git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:data
           echo "::notice::Published universe.json to the data branch"
+
+      - name: Publish to the public mf-pulse-data repository
+        if: env.DATA_TOKEN != ''
+        run: |
+          repo="${{ github.repository_owner }}/mf-pulse-data"
+          rm -rf /tmp/pub && mkdir -p /tmp/pub && cp public/universe.json /tmp/pub/universe.json
+          cd /tmp/pub
+          printf '# MF Pulse India – weekly fund ranking data\n\nPublished every Saturday by the Fund universe data workflow of mf-pulse-india.\n' > README.md
+          git init -q && git checkout -q -b main
+          git config user.name "mf-pulse-bot" && git config user.email "actions@users.noreply.github.com"
+          git add . && git commit -q -m "Weekly fund ranking $(date -u +%F)"
+          git push -q -f "https://x-access-token:${DATA_TOKEN}@github.com/${repo}.git" HEAD:main
+          echo "::notice::Published universe.json to ${repo}"

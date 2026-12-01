@@ -101,8 +101,8 @@ const TABS: Array<{ id: TabId; label: string; icon: typeof House }> = [
 const KEY = { profile: 'mfpulse.v2.profile', cache: 'mfpulse.v2.navcache', custom: 'mfpulse.v2.custom', uploads: 'mfpulse.v2.uploads', ui: 'mfpulse.v2.ui', sync: 'mfpulse.v2.lastsync', theme: 'mfpulse.v2.theme', latest: 'mfpulse.v2.latestnav', universe: 'mfpulse.v2.universe' };
 /** Every scheme's latest NAV, straight from AMFI (one small file covers all AMCs). */
 const AMFI_NAV_URL = 'https://portal.amfiindia.com/spages/NAVAll.txt';
-/** Weekly fund-ranking file on this repository's data branch, published by the "Fund universe data" workflow (set at build time; empty = bundled file only). */
-const REMOTE_UNIVERSE: string = import.meta.env.VITE_UNIVERSE_URL || '';
+/** Weekly fund-ranking files (mf-pulse-data repo, then this repo's data branch), published by the "Fund universe data" workflow; the newest wins. Empty = bundled file only. */
+const REMOTE_UNIVERSE: string[] = String(import.meta.env.VITE_UNIVERSE_URL || '').split(/\s+/).filter(Boolean);
 /** code → [latest NAV, ISO date] */
 type LatestNav = Record<string, [number, string]>;
 /** Live NAV histories kept on the phone for funds outside the built-in set (oldest dropped first). */
@@ -1635,7 +1635,7 @@ export default function App() {
       .catch(() => undefined)
       .finally(() => { if (!cancelled && !best) setUniverseState('missing'); });
     // weekly ranking update: newer than what the APK shipped with → use it and keep it for offline use
-    if (REMOTE_UNIVERSE) getJSON(`${REMOTE_UNIVERSE}?t=${Math.floor(Date.now() / 36e5)}`, 45000).then(u => { if (offer(u, 'weekly')) store.set(KEY.universe, u); }).catch(() => undefined);
+    for (const url of REMOTE_UNIVERSE) getJSON(`${url}?t=${Math.floor(Date.now() / 36e5)}`, 45000).then(u => { if (offer(u, 'weekly')) store.set(KEY.universe, u); }).catch(() => undefined);
     return () => { cancelled = true; };
   }, []);
 

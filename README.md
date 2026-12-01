@@ -71,7 +71,7 @@ Each build is also published under the repository's **Releases** as `MF-Pulse-In
 ## Live NAVs and weekly rankings
 
 - **Live NAVs.** Every sync downloads AMFI's daily `NAVAll.txt`, so all ~1,800 funds show today's NAV; full histories for charts come from MFapi.in for your picks and the funds you open.
-- **Weekly rankings.** The **Fund universe data** workflow runs every Saturday 06:00 IST, rebuilds the analysis of every scheme (7 years of NAVs, category benchmarks, expense ratio, AUM) and publishes `universe.json` on the `data` branch. The app downloads it on launch and keeps it for offline use, so rankings refresh without reinstalling. Run the workflow from the Actions tab to refresh it any time.
+- **Weekly rankings.** The **Fund universe data** workflow runs every Saturday 06:00 IST, rebuilds the analysis of every scheme (7 years of NAVs, category benchmarks, expense ratio, AUM) and publishes `universe.json` to the public `mf-pulse-data` repository (needs the `DATA_REPO_TOKEN` secret: a fine-grained token with Contents read/write on that repo) and to this repository's `data` branch. The app downloads it on launch and keeps it for offline use, so rankings refresh without reinstalling. Run the workflow from the Actions tab to refresh it any time.
 
 ## Monthly holdings files
 
