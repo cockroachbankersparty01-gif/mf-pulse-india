@@ -4,7 +4,7 @@
 
 /* Theme tokens (RGB channels) used by tailwind.config.js: light by default, dark under html.dark */
 :root {
-  --bg: 242 243 245;
+  --bg: 245 246 248;
   --card: 255 255 255;
   --card2: 247 248 250;
   --line: 225 228 233;
@@ -44,10 +44,10 @@
   color-scheme: dark;
 }
 
-/* Charcoal behind the app so overscroll and the gap under the status bar match the header (#1A1C20). */
+/* Theme background behind the app so overscroll matches the screens. */
 html,
 body {
-  background: #1a1c20;
+  background: rgb(var(--bg));
 }
 
 body {

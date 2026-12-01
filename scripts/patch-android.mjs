@@ -6,8 +6,8 @@
  *
  *  1. AndroidManifest.xml: INTERNET + ACCESS_NETWORK_STATE permissions and the HTTPS-only network security config
  *  2. Resources: launcher icons (legacy, round and adaptive), dark icon background, network_security_config.xml
- *  3. Splash: every splash.png in the res/drawable folders replaced with the plain #1A1C20 splash
- *  4. Theme: #1A1C20 status bar, navigation bar and Android 12+ splash background from the very first frame
+ *  3. Splash: every splash.png in the res/drawable folders replaced with the plain white splash
+ *  4. Theme: white status bar, navigation bar and Android 12+ splash background from the very first frame
  *  5. Signing: debug builds use android-assets/debug.keystore, so each new APK installs over the previous one
  *  6. Version: versionCode / versionName from the GitHub Actions run number, so each build installs as an update
  */
@@ -99,12 +99,12 @@ if (existsSync(stylesPath)) {
       return `${open}${body.replace(/\s*$/, '')}\n${lines}\n    ${close}`;
     });
   };
-  addItems('AppTheme.NoActionBar', [['android:statusBarColor', '#1A1C20'], ['android:navigationBarColor', '#1A1C20']]);
+  addItems('AppTheme.NoActionBar', [['android:statusBarColor', '#FFFFFF'], ['android:navigationBarColor', '#FFFFFF'], ['android:windowLightStatusBar', 'true'], ['android:windowLightNavigationBar', 'true']]);
   // windowSplashScreenBackground only exists when the launch theme extends androidx Theme.SplashScreen
-  addItems('AppTheme.NoActionBarLaunch', [['android:statusBarColor', '#1A1C20'], ['android:navigationBarColor', '#1A1C20'], ['windowSplashScreenBackground', '#1A1C20', 'Theme.SplashScreen']]);
+  addItems('AppTheme.NoActionBarLaunch', [['android:statusBarColor', '#FFFFFF'], ['android:navigationBarColor', '#FFFFFF'], ['android:windowLightStatusBar', 'true'], ['android:windowLightNavigationBar', 'true'], ['windowSplashScreenBackground', '#FFFFFF', 'Theme.SplashScreen']]);
   if (styles !== stylesBefore) {
     writeFileSync(stylesPath, styles);
-    log('set #1A1C20 status bar, navigation bar and launch background in styles.xml');
+    log('set white status bar, navigation bar and launch background in styles.xml');
   }
 }
 

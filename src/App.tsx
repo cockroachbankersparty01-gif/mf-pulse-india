@@ -7,7 +7,7 @@ import {
 import {
   Activity, ArrowDownRight, ArrowUpRight, Building2, Car, ChartLine, ChevronLeft, ChevronRight, CircleCheck, Clock,
   Database, ExternalLink, FileUp, Filter, Gauge, GitCompare, Globe, GraduationCap, House, IndianRupee, Landmark, Layers, LoaderCircle, Moon,
-  Newspaper, Plus, Radar as RadarIcon, ReceiptIndianRupee, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Sunset, Target,
+  Newspaper, Plus, Radar as RadarIcon, ReceiptIndianRupee, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Smartphone, Sparkles, Sun, Sunset, Target,
   Trash2, TrendingDown, TrendingUp, TriangleAlert, Trophy, Umbrella, Wallet, X, Zap
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
@@ -31,6 +31,8 @@ type RiskProfile = RiskLevel;
 type TabId = 'home' | 'rank' | 'screener' | 'radar' | 'data';
 type Entry = 'Good to Deploy' | 'Stagger via STP/SIP';
 type Theme = 'dark' | 'light';
+/** What the user picked: a fixed theme, or follow the phone's setting. */
+type ThemePref = Theme | 'system';
 type GoalId = GoalKey;
 interface Profile {
   goal: GoalId; target: number; horizon: number; sip: number; lumpsum: number; existing: string[];
@@ -71,6 +73,7 @@ const CAT_COLOR: Record<Category, string> = { 'Large Cap': '#3B82F6', 'Flexi Cap
 const POS = '#16AA60';
 const NEG = '#EF4444';
 const DARK = '#1A1C20';
+const LIGHT = '#FFFFFF';
 /** Chart colours that read well on each theme's card background. */
 interface ChartTheme { grid: string; tick: string; card: string; series: string[]; gauge: [string, string, string] }
 const CHART: Record<Theme, ChartTheme> = {
@@ -101,7 +104,7 @@ const TABS: Array<{ id: TabId; label: string; icon: typeof House }> = [
   { id: 'home', label: 'Advisor', icon: Sparkles }, { id: 'rank', label: 'Rankings', icon: Trophy }, { id: 'screener', label: 'Screener', icon: Filter },
   { id: 'radar', label: 'Policy Radar', icon: RadarIcon }, { id: 'data', label: 'Holdings', icon: Layers }
 ];
-const KEY = { profile: 'mfpulse.v2.profile', cache: 'mfpulse.v2.navcache', custom: 'mfpulse.v2.custom', uploads: 'mfpulse.v2.uploads', ui: 'mfpulse.v2.ui', sync: 'mfpulse.v2.lastsync', theme: 'mfpulse.v2.theme', latest: 'mfpulse.v2.latestnav', universe: 'mfpulse.v2.universe' };
+const KEY = { profile: 'mfpulse.v2.profile', cache: 'mfpulse.v2.navcache', custom: 'mfpulse.v2.custom', uploads: 'mfpulse.v2.uploads', ui: 'mfpulse.v2.ui', sync: 'mfpulse.v2.lastsync', theme: 'mfpulse.v3.theme', latest: 'mfpulse.v2.latestnav', universe: 'mfpulse.v2.universe' };
 /** Every scheme's latest NAV, straight from AMFI (one small file covers all AMCs). */
 const AMFI_NAV_URL = 'https://portal.amfiindia.com/spages/NAVAll.txt';
 /** Weekly fund-ranking files (mf-pulse-data repo, then this repo's data branch), published by the "Fund universe data" workflow; the newest wins. Empty = bundled file only. */
@@ -758,8 +761,8 @@ interface TipItem { name?: string; value?: number | string; color?: string; fill
 function ChartTip({ active, payload, label, fmt, labelFmt }: { active?: boolean; payload?: TipItem[]; label?: string | number; fmt?: (v: number) => string; labelFmt?: (l: string) => string }) {
   if (!active || !payload || !payload.length) return null;
   return (
-    <div className="rounded-lg border border-white/10 bg-[#26292E] px-3 py-2 text-xs text-white shadow-lg">
-      {label != null && label !== '' && <div className="mb-1 text-gray-300">{labelFmt ? labelFmt(String(label)) : String(label)}</div>}
+    <div className="rounded-lg border border-line bg-card px-3 py-2 text-xs text-ink shadow-lg">
+      {label != null && label !== '' && <div className="mb-1 text-muted">{labelFmt ? labelFmt(String(label)) : String(label)}</div>}
       {payload.filter(p => p.value != null).map((p, i) => (
         <div key={`${p.dataKey ?? ''}${i}`} className="flex items-center gap-2"><span className="inline-block h-2 w-2 rounded-sm" style={{ background: p.color || p.fill || p.stroke || (p.payload && p.payload.fill) }} />{p.name}: <b>{fmt && typeof p.value === 'number' ? fmt(p.value) : String(p.value)}</b></div>
       ))}
@@ -767,6 +770,14 @@ function ChartTip({ active, payload, label, fmt, labelFmt }: { active?: boolean;
   );
 }
 const Empty = ({ children }: { children: ReactNode }) => <div className="py-8 text-center text-sm text-muted">{children}</div>;
+/** Large, faint logo behind the screen (the parent must be `relative isolate` or fixed + isolate). */
+function Watermark() {
+  return (
+    <div className="pointer-events-none fixed inset-0 -z-10 flex items-center justify-center" aria-hidden="true">
+      <img src={logoMark} alt="" className="w-[78vmin] max-w-[520px] opacity-[0.07] dark:opacity-[0.09]" />
+    </div>
+  );
+}
 /** The MF Nivesh Mitra mark on its charcoal tile. */
 function LogoTile({ className }: { className?: string }) {
   return <div className={cx('flex shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#3c3f44] to-[#202328] p-1.5 shadow-lg shadow-black/30', className)}><img src={logoMark} alt="" className="h-full w-full object-contain" /></div>;
@@ -778,14 +789,14 @@ function Brand({ size = 'md' }: { size?: 'md' | 'sm' }) {
       <LogoTile className={size === 'md' ? 'h-11 w-11' : 'h-9 w-9'} />
       <div className="min-w-0 leading-none">
         <div className="text-[10px] font-bold tracking-[0.2em] text-gold">MF</div>
-        <div className={cx('truncate font-extrabold tracking-tight text-white', size === 'md' ? 'text-xl' : 'text-lg')}>Nivesh Mitra</div>
+        <div className={cx('truncate font-extrabold tracking-tight text-ink', size === 'md' ? 'text-xl' : 'text-lg')}>Nivesh Mitra</div>
       </div>
     </div>
   );
 }
 function SheetHeader({ title, onClose, back, right }: { title: string; onClose: () => void; back?: boolean; right?: ReactNode }) {
   return (
-    <div className="pt-safe sticky top-0 z-10 bg-[#1A1C20] text-white">
+    <div className="pt-safe sticky top-0 z-10 border-b border-line bg-card text-ink">
       <div className="flex h-14 items-center gap-2 px-2">
         <button type="button" onClick={onClose} className="rounded-full p-2 active:bg-card/10" aria-label={back ? 'Back' : 'Close'}>{back ? <ChevronLeft size={22} /> : <X size={22} />}</button>
         <h2 className="min-w-0 flex-1 truncate text-base font-semibold">{title}</h2>
@@ -841,11 +852,12 @@ function Wizard({ profile, onSave, onClose }: { profile: Profile; funds: Fund[];
   };
   const btn = (sel: boolean) => cx('rounded-2xl border text-left transition-colors', sel ? 'border-accent bg-accent/10 ring-1 ring-accent' : 'border-line bg-card2 active:bg-line');
   return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-bg">
-      <div className="pt-safe border-b border-white/5 bg-[#1A1C20]">
+    <div className="fixed inset-0 z-40 isolate flex flex-col bg-bg">
+      <Watermark />
+      <div className="pt-safe border-b border-line bg-card">
         <div className="mx-auto flex h-16 max-w-xl items-center gap-3 px-4">
           <div className="min-w-0 flex-1"><Brand size="sm" /></div>
-          {profile.done && <button type="button" onClick={onClose} aria-label="Close" className="rounded-xl border border-white/10 bg-card/5 p-2 text-gray-300"><X size={18} /></button>}
+          {profile.done && <button type="button" onClick={onClose} aria-label="Close" className="rounded-xl border border-line bg-card2 p-2 text-ink2"><X size={18} /></button>}
         </div>
       </div>
       <div className="flex-1 overflow-y-auto">
@@ -1198,7 +1210,8 @@ function CompareSheet({ funds, scoredMap, plan, onClose, onOpen }: { funds: Fund
     ['Max drawdown', f => f.live.mdd, 'hi', v => pct(v)], ['Trend', f => f.liveTech.trend, null, null], ['RSI (14)', f => f.liveTech.rsi, null, v => num(v, 0)], ['Score /100', f => scoredMap[f.code]?.total ?? null, 'hi', v => num(v, 0)]
   ];
   return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-bg">
+    <div className="fixed inset-0 z-40 isolate flex flex-col bg-bg">
+      <Watermark />
       <SheetHeader title="Compare funds" onClose={onClose} />
       <div className="flex-1 overflow-auto p-3">
         <table className="w-full min-w-[22rem] border-separate border-spacing-0 rounded-xl bg-card text-sm shadow-sm">
@@ -1636,7 +1649,18 @@ export default function App() {
     const saved = store.get<Partial<Profile>>(KEY.profile, {});
     return { ...DEFAULT_PROFILE, ...saved, goal: GOALS.some(g => g.id === saved.goal) ? (saved.goal as GoalId) : DEFAULT_PROFILE.goal };
   });
-  const [theme, setTheme] = useState<Theme>(() => (store.get<string>(KEY.theme, 'dark') === 'light' ? 'light' : 'dark'));
+  // light by default; the user can pick Light, Dark or follow the phone
+  const [themePref, setThemePref] = useState<ThemePref>(() => { const v = store.get<string>(KEY.theme, 'light'); return v === 'dark' || v === 'system' ? v : 'light'; });
+  const [systemDark, setSystemDark] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!mq) return;
+    const on = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener?.('change', on);
+    return () => mq.removeEventListener?.('change', on);
+  }, []);
+  const theme: Theme = themePref === 'system' ? (systemDark ? 'dark' : 'light') : themePref;
+  const [themeMenu, setThemeMenu] = useState(false);
   const [customSeeds, setCustomSeeds] = useState<FundSeed[]>(() => store.get<FundSeed[]>(KEY.custom, []));
   const [navCache, setNavCache] = useState<NavCache>(() => store.get<NavCache>(KEY.cache, {}));
   const [latestNav, setLatestNav] = useState<LatestNav>(() => store.get<LatestNav>(KEY.latest, {}));
@@ -1668,8 +1692,12 @@ export default function App() {
     const root = document.documentElement;
     root.classList.toggle('dark', theme === 'dark');
     root.style.colorScheme = theme;
-    store.set(KEY.theme, theme);
-  }, [theme]);
+    store.set(KEY.theme, themePref);
+    if (isNative()) {
+      StatusBar.setBackgroundColor({ color: theme === 'dark' ? DARK : LIGHT }).catch(() => undefined);
+      StatusBar.setStyle({ style: theme === 'dark' ? Style.Dark : Style.Light }).catch(() => undefined);
+    }
+  }, [theme, themePref]);
   useEffect(() => {
     let cancelled = false, best: UniverseFile | null = null;
     const valid = (u: unknown): u is UniverseFile => !!u && Array.isArray((u as UniverseFile).rows) && (u as UniverseFile).rows.length > 0;
@@ -1823,8 +1851,8 @@ export default function App() {
     (async () => {
       try {
         await StatusBar.setOverlaysWebView({ overlay: false });
-        await StatusBar.setBackgroundColor({ color: DARK });
-        await StatusBar.setStyle({ style: Style.Dark });
+        await StatusBar.setBackgroundColor({ color: document.documentElement.classList.contains('dark') ? DARK : LIGHT });
+        await StatusBar.setStyle({ style: document.documentElement.classList.contains('dark') ? Style.Dark : Style.Light });
       } catch { /* status bar not available on this device */ }
     })();
   }, []);
@@ -1897,20 +1925,33 @@ export default function App() {
 
   return (
     <ChartCtx.Provider value={CHART[theme]}>
-      <div className="min-h-screen bg-bg text-ink">
-        <header className="pt-safe sticky top-0 z-30 border-b border-white/5 bg-[#1A1C20] text-white">
+      <div className="relative isolate min-h-screen bg-bg text-ink">
+        <Watermark />
+        <header className="pt-safe sticky top-0 z-30 border-b border-line bg-card/95 text-ink backdrop-blur">
           <div className="mx-auto flex h-16 max-w-3xl items-center gap-3 px-4">
             <LogoTile className="h-10 w-10" />
             <div className="min-w-0 flex-1">
               <div className="truncate text-lg font-extrabold leading-tight tracking-tight">MF Nivesh Mitra</div>
-              <button type="button" onClick={() => void runSync('manual')} aria-label="Sync NAVs now" className="flex max-w-full items-center gap-1.5 text-[11px] text-gray-400"><span className={cx('inline-block h-1.5 w-1.5 shrink-0 rounded-full', syncDot)} /><span className="truncate">{syncText}</span></button>
+              <button type="button" onClick={() => void runSync('manual')} aria-label="Sync NAVs now" className="flex max-w-full items-center gap-1.5 text-[11px] text-muted"><span className={cx('inline-block h-1.5 w-1.5 shrink-0 rounded-full', syncDot)} /><span className="truncate">{syncText}</span></button>
             </div>
-            <div className="flex shrink-0 items-center gap-1 rounded-2xl border border-white/10 bg-card/5 p-1">
+            <div className="flex shrink-0 items-center gap-1 rounded-2xl border border-line bg-card2 p-1">
               <button type="button" onClick={openWizard} aria-label="Goal & criteria" className="rounded-xl bg-accent p-2 text-white"><Target size={18} aria-hidden="true" /></button>
-              <button type="button" onClick={openSearch} aria-label="Search all funds" className="rounded-xl p-2 text-gray-300 active:bg-card/10"><Search size={18} aria-hidden="true" /></button>
+              <button type="button" onClick={openSearch} aria-label="Search all funds" className="rounded-xl p-2 text-ink2 active:bg-line"><Search size={18} aria-hidden="true" /></button>
             </div>
-            <button type="button" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="shrink-0 rounded-2xl border border-white/10 bg-card/5 p-2.5 text-amber-300 active:bg-card/10">{theme === 'dark' ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}</button>
+            <div className="relative shrink-0">
+              <button type="button" onClick={() => setThemeMenu(!themeMenu)} aria-label="Theme" aria-expanded={themeMenu}
+                className="rounded-2xl border border-line bg-card2 p-2.5 text-warn active:bg-line">{themePref === 'system' ? <Smartphone size={18} aria-hidden="true" /> : theme === 'dark' ? <Moon size={18} aria-hidden="true" /> : <Sun size={18} aria-hidden="true" />}</button>
+              {themeMenu && (
+                <div className="absolute right-0 top-12 z-40 w-44 overflow-hidden rounded-2xl border border-line bg-card p-1 shadow-xl" role="menu">
+                  {([['light', 'Light', Sun], ['dark', 'Dark', Moon], ['system', 'Same as phone', Smartphone]] as const).map(([v, l, I]) => (
+                    <button key={v} type="button" role="menuitemradio" aria-checked={themePref === v} onClick={() => { setThemePref(v); setThemeMenu(false); }}
+                      className={cx('flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm font-semibold', themePref === v ? 'bg-accent/10 text-accent-text' : 'text-ink2 active:bg-card2')}>
+                      <I size={16} aria-hidden="true" />{l}{themePref === v && <CircleCheck size={16} className="ml-auto" aria-hidden="true" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </header>
         <main className="mx-auto max-w-3xl px-4 pb-32 pt-4">
@@ -1921,12 +1962,12 @@ export default function App() {
           {tab === 'data' && <DataTab funds={funds} uploads={uploads} setUploads={setUploads} sync={sync} onSync={() => void runSync('manual')} cacheInfo={cacheInfo} onClearCache={clearCache} customCodes={customSeeds.map(s => s.code)} onRemoveCustom={removeCustom} universe={universeInfo} />}
           <p className="mt-6 text-center text-[11px] text-faint">For personal research, not investment advice. Mutual fund investments are subject to market risks.</p>
         </main>
-        <nav className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-white/5 bg-[#1A1C20]" aria-label="Main">
+        <nav className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-line bg-card/95 backdrop-blur" aria-label="Main">
           <div className="mx-auto flex max-w-3xl">
             {TABS.map(t => (
               <button key={t.id} type="button" onClick={() => setTab(t.id)} aria-current={tab === t.id ? 'page' : undefined}
-                className={cx('flex flex-1 flex-col items-center gap-0.5 py-2.5 text-[11px] font-semibold', tab === t.id ? 'text-white' : 'text-gray-400')}>
-                <t.icon size={20} aria-hidden="true" className={tab === t.id ? 'text-[#2BD47A]' : ''} />{t.label}
+                className={cx('flex flex-1 flex-col items-center gap-0.5 py-2.5 text-[11px] font-semibold', tab === t.id ? 'text-ink' : 'text-muted')}>
+                <t.icon size={20} aria-hidden="true" className={tab === t.id ? 'text-accent-text' : ''} />{t.label}
               </button>
             ))}
           </div>
@@ -1938,7 +1979,7 @@ export default function App() {
           return null;
         })}
         {drawerFund && <FundDrawer key={drawerFund.code} fund={drawerFund} scored={scoredMap[drawerFund.code]} plan={plan} existing={basket.existing} keys={basket.keys} loading={loadingCodes.includes(drawerFund.code)} onClose={popOverlay} />}
-        {toast && <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[60] flex justify-center px-4"><div className="rounded-full border border-white/10 bg-[#26292E] px-4 py-2 text-sm text-white shadow-lg">{toast}</div></div>}
+        {toast && <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[60] flex justify-center px-4"><div className="rounded-full border border-line bg-ink px-4 py-2 text-sm text-bg shadow-lg">{toast}</div></div>}
       </div>
     </ChartCtx.Provider>
   );
