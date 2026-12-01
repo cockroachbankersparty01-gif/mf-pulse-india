@@ -778,9 +778,9 @@ function Watermark() {
     </div>
   );
 }
-/** The MF Nivesh Mitra mark on its charcoal tile. */
+/** The MF Nivesh Mitra mark on its white tile. */
 function LogoTile({ className }: { className?: string }) {
-  return <div className={cx('flex shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#3c3f44] to-[#202328] p-1.5 shadow-lg shadow-black/30', className)}><img src={logoMark} alt="" className="h-full w-full object-contain" /></div>;
+  return <div className={cx('flex shrink-0 items-center justify-center rounded-2xl border border-line bg-white p-1.5 shadow-sm', className)}><img src={logoMark} alt="" className="h-full w-full object-contain" /></div>;
 }
 /** Logo tile + "MF Nivesh Mitra" wordmark, as in the app header. */
 function Brand({ size = 'md' }: { size?: 'md' | 'sm' }) {
@@ -788,7 +788,7 @@ function Brand({ size = 'md' }: { size?: 'md' | 'sm' }) {
     <div className="flex min-w-0 items-center gap-3">
       <LogoTile className={size === 'md' ? 'h-11 w-11' : 'h-9 w-9'} />
       <div className="min-w-0 leading-none">
-        <div className="text-[10px] font-bold tracking-[0.2em] text-gold">MF</div>
+        <div className="text-[10px] font-bold tracking-[0.2em] text-[#13213F] dark:text-gold">MF</div>
         <div className={cx('truncate font-extrabold tracking-tight text-ink', size === 'md' ? 'text-xl' : 'text-lg')}>Nivesh Mitra</div>
       </div>
     </div>
