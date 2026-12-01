@@ -99,9 +99,9 @@ if (existsSync(stylesPath)) {
       return `${open}${body.replace(/\s*$/, '')}\n${lines}\n    ${close}`;
     });
   };
-  addItems('AppTheme.NoActionBar', [['android:statusBarColor', '#FFFFFF'], ['android:navigationBarColor', '#FFFFFF'], ['android:windowLightStatusBar', 'true'], ['android:windowLightNavigationBar', 'true']]);
+  addItems('AppTheme.NoActionBar', [['android:statusBarColor', '#FFFFFF'], ['android:navigationBarColor', '#FFFFFF'], ['android:windowLightStatusBar', 'true'], ['android:windowLightNavigationBar', 'true'], ['android:forceDarkAllowed', 'false']]);
   // windowSplashScreenBackground only exists when the launch theme extends androidx Theme.SplashScreen
-  addItems('AppTheme.NoActionBarLaunch', [['android:statusBarColor', '#FFFFFF'], ['android:navigationBarColor', '#FFFFFF'], ['android:windowLightStatusBar', 'true'], ['android:windowLightNavigationBar', 'true'], ['windowSplashScreenBackground', '#FFFFFF', 'Theme.SplashScreen']]);
+  addItems('AppTheme.NoActionBarLaunch', [['android:statusBarColor', '#FFFFFF'], ['android:navigationBarColor', '#FFFFFF'], ['android:windowLightStatusBar', 'true'], ['android:windowLightNavigationBar', 'true'], ['android:forceDarkAllowed', 'false'], ['windowSplashScreenBackground', '#FFFFFF', 'Theme.SplashScreen']]);
   if (styles !== stylesBefore) {
     writeFileSync(stylesPath, styles);
     log('set white status bar, navigation bar and launch background in styles.xml');
