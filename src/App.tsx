@@ -68,14 +68,14 @@ const RISK_PROFILES: RiskProfile[] = ['Conservative', 'Moderate', 'Aggressive'];
 const PLANNING_RETURN: Record<Category, number> = { 'Large Cap': 0.11, 'Flexi Cap': 0.12, 'Mid Cap': 0.13, 'Small Cap': 0.14, Hybrid: 0.095, Debt: 0.07, Other: 0.08 }; // Other = gold in baskets
 const REG_GAP: Record<Category, number> = { 'Large Cap': 0.7, 'Flexi Cap': 0.7, 'Mid Cap': 0.75, 'Small Cap': 0.8, Hybrid: 0.7, Debt: 0.35, Other: 0.75 };
 const CAT_COLOR: Record<Category, string> = { 'Large Cap': '#3B82F6', 'Flexi Cap': '#F97316', 'Mid Cap': '#14B8A6', 'Small Cap': '#EAB308', Hybrid: '#EC4899', Debt: '#8B5CF6', Other: '#64748B' };
-const POS = '#10B981';
+const POS = '#16AA60';
 const NEG = '#EF4444';
-const DARK = '#090D16';
+const DARK = '#1A1C20';
 /** Chart colours that read well on each theme's card background. */
 interface ChartTheme { grid: string; tick: string; card: string; series: string[]; gauge: [string, string, string] }
 const CHART: Record<Theme, ChartTheme> = {
-  dark: { grid: '#1E293B', tick: '#94A3B8', card: '#0E1626', series: ['#60A5FA', '#FB923C', '#34D399'], gauge: ['#065F46', '#1E293B', '#7F1D1D'] },
-  light: { grid: '#E2E8F0', tick: '#64748B', card: '#FFFFFF', series: ['#2563EB', '#EA580C', '#059669'], gauge: ['#A7F3D0', '#E2E8F0', '#FECACA'] }
+  dark: { grid: '#33373E', tick: '#9CA3AD', card: '#22252A', series: ['#4D9DF0', '#F6A21C', '#2BD47A'], gauge: ['#0F6B3E', '#33373E', '#7F1D1D'] },
+  light: { grid: '#E1E4E9', tick: '#6B7280', card: '#FFFFFF', series: ['#1D6ED3', '#D97706', '#0E9F55'], gauge: ['#BBF0D2', '#E1E4E9', '#FECACA'] }
 };
 const ChartCtx = createContext<ChartTheme>(CHART.dark);
 const OPPOSITE: Record<string, string> = { rbi_rate_cut: 'rbi_rate_hike', rbi_rate_hike: 'rbi_rate_cut', fed_rate_cut: 'fed_rate_hike', fed_rate_hike: 'fed_rate_cut' };
@@ -669,7 +669,7 @@ function Stat({ label, value, sub, tone }: { label: string; value: string; sub?:
     </div>
   );
 }
-const TONE_COLOR = { pos: '#10B981', neutral: '#64748B', warn: '#D97706', neg: '#EF4444' } as const;
+const TONE_COLOR = { pos: '#16AA60', neutral: '#64748B', warn: '#D97706', neg: '#EF4444' } as const;
 /** Half-circle gauge, 0–100. */
 function ScoreGauge({ value, label, color }: { value: number | null; label: string; color: string }) {
   const c = Math.PI * 40, v = value == null ? 0 : clamp(value, 0, 100) / 100;
@@ -758,7 +758,7 @@ interface TipItem { name?: string; value?: number | string; color?: string; fill
 function ChartTip({ active, payload, label, fmt, labelFmt }: { active?: boolean; payload?: TipItem[]; label?: string | number; fmt?: (v: number) => string; labelFmt?: (l: string) => string }) {
   if (!active || !payload || !payload.length) return null;
   return (
-    <div className="rounded-lg border border-white/10 bg-[#0B1220] px-3 py-2 text-xs text-white shadow-lg">
+    <div className="rounded-lg border border-white/10 bg-[#26292E] px-3 py-2 text-xs text-white shadow-lg">
       {label != null && label !== '' && <div className="mb-1 text-gray-300">{labelFmt ? labelFmt(String(label)) : String(label)}</div>}
       {payload.filter(p => p.value != null).map((p, i) => (
         <div key={`${p.dataKey ?? ''}${i}`} className="flex items-center gap-2"><span className="inline-block h-2 w-2 rounded-sm" style={{ background: p.color || p.fill || p.stroke || (p.payload && p.payload.fill) }} />{p.name}: <b>{fmt && typeof p.value === 'number' ? fmt(p.value) : String(p.value)}</b></div>
@@ -777,7 +777,7 @@ function Brand({ size = 'md' }: { size?: 'md' | 'sm' }) {
     <div className="flex min-w-0 items-center gap-3">
       <LogoTile className={size === 'md' ? 'h-11 w-11' : 'h-9 w-9'} />
       <div className="min-w-0 leading-none">
-        <div className="text-[10px] font-bold tracking-[0.2em] text-emerald-300">MF</div>
+        <div className="text-[10px] font-bold tracking-[0.2em] text-gold">MF</div>
         <div className={cx('truncate font-extrabold tracking-tight text-white', size === 'md' ? 'text-xl' : 'text-lg')}>Nivesh Mitra</div>
       </div>
     </div>
@@ -785,7 +785,7 @@ function Brand({ size = 'md' }: { size?: 'md' | 'sm' }) {
 }
 function SheetHeader({ title, onClose, back, right }: { title: string; onClose: () => void; back?: boolean; right?: ReactNode }) {
   return (
-    <div className="pt-safe sticky top-0 z-10 bg-[#090D16] text-white">
+    <div className="pt-safe sticky top-0 z-10 bg-[#1A1C20] text-white">
       <div className="flex h-14 items-center gap-2 px-2">
         <button type="button" onClick={onClose} className="rounded-full p-2 active:bg-card/10" aria-label={back ? 'Back' : 'Close'}>{back ? <ChevronLeft size={22} /> : <X size={22} />}</button>
         <h2 className="min-w-0 flex-1 truncate text-base font-semibold">{title}</h2>
@@ -842,7 +842,7 @@ function Wizard({ profile, onSave, onClose }: { profile: Profile; funds: Fund[];
   const btn = (sel: boolean) => cx('rounded-2xl border text-left transition-colors', sel ? 'border-accent bg-accent/10 ring-1 ring-accent' : 'border-line bg-card2 active:bg-line');
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-bg">
-      <div className="pt-safe border-b border-white/5 bg-[#090D16]">
+      <div className="pt-safe border-b border-white/5 bg-[#1A1C20]">
         <div className="mx-auto flex h-16 max-w-xl items-center gap-3 px-4">
           <div className="min-w-0 flex-1"><Brand size="sm" /></div>
           {profile.done && <button type="button" onClick={onClose} aria-label="Close" className="rounded-xl border border-white/10 bg-card/5 p-2 text-gray-300"><X size={18} /></button>}
@@ -879,7 +879,7 @@ function Wizard({ profile, onSave, onClose }: { profile: Profile; funds: Fund[];
           </section>
           <section className={cx('rounded-3xl border border-line bg-card p-4', fixedYears && 'opacity-50')}>
             <h2 className="flex justify-between text-sm font-bold text-ink">3. Years <span className="text-lg tabular-nums">{fixedYears ? 'Any time' : `${years} ${years === 1 ? 'yr' : 'yrs'}`}</span></h2>
-            <input type="range" min={1} max={30} value={years} disabled={fixedYears} onChange={e => setYears(Number(e.target.value))} className="mt-3 w-full accent-emerald-500" aria-label="Years" />
+            <input type="range" min={1} max={30} value={years} disabled={fixedYears} onChange={e => setYears(Number(e.target.value))} className="mt-3 w-full accent-[#16AA60]" aria-label="Years" />
             <div className="flex justify-between text-xs text-faint"><span>1</span><span>30</span></div>
             {fixedYears && <p className="mt-1 text-xs text-muted">{goal.label} money must stay available, so years don't apply.</p>}
           </section>
@@ -899,7 +899,7 @@ function Wizard({ profile, onSave, onClose }: { profile: Profile; funds: Fund[];
       <div className="pb-safe border-t border-line bg-bg">
         <div className="mx-auto max-w-xl px-4 py-3">
           <button type="button" disabled={!ok} onClick={save}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-accent px-6 py-4 text-base font-bold text-accent-ink shadow-lg shadow-emerald-500/20 active:bg-accent/90 disabled:opacity-50">
+            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-accent px-6 py-4 text-base font-bold text-accent-ink shadow-lg shadow-blue-500/20 active:bg-accent/90 disabled:opacity-50">
             <Sparkles size={18} aria-hidden="true" />Build my plan
           </button>
         </div>
@@ -1164,7 +1164,7 @@ function ScreenerTab({ funds, scoredMap, plan, setPlan, compare, setCompare, onO
             const hasData = isNum(f.live.cagr1) || isNum(f.live.cagr3);
             return (
               <div key={f.code} className="flex items-center gap-3 py-2.5">
-                <label className="-m-2 shrink-0 p-2"><input type="checkbox" checked={compare.includes(f.code)} onChange={() => toggleCmp(f.code)} aria-label={`Compare ${f.short}`} className="h-5 w-5 accent-emerald-500" /></label>
+                <label className="-m-2 shrink-0 p-2"><input type="checkbox" checked={compare.includes(f.code)} onChange={() => toggleCmp(f.code)} aria-label={`Compare ${f.short}`} className="h-5 w-5 accent-[#16AA60]" /></label>
                 <button type="button" onClick={() => onOpen(f.code)} className="min-w-0 flex-1 text-left">
                   <div className="flex items-center gap-2"><span className="truncate text-sm font-semibold text-ink">{f.short}</span>{f.custom && <Badge tone="info">Added</Badge>}</div>
                   <div className="truncate text-xs text-muted">{f.amc} · {f.sub || f.category}</div>
@@ -1181,7 +1181,7 @@ function ScreenerTab({ funds, scoredMap, plan, setPlan, compare, setCompare, onO
         <p className="mt-3 text-xs text-muted">Every AMC&apos;s open-ended Direct Growth schemes{asOf ? `, NAVs as of ${fmtDate(asOf)}` : ''}. Metrics update live when you open a fund.</p>
       </Card>
       {compare.length > 0 && (
-        <button type="button" onClick={onCompare} className="sticky bottom-24 z-10 flex w-full items-center justify-center gap-2 rounded-2xl bg-accent py-3 text-sm font-bold text-accent-ink shadow-lg shadow-emerald-500/20 active:bg-accent/90">
+        <button type="button" onClick={onCompare} className="sticky bottom-24 z-10 flex w-full items-center justify-center gap-2 rounded-2xl bg-accent py-3 text-sm font-bold text-accent-ink shadow-lg shadow-blue-500/20 active:bg-accent/90">
           <GitCompare size={16} />Compare {compare.length} fund{compare.length > 1 ? 's' : ''}
         </button>
       )}
@@ -1560,8 +1560,8 @@ function FundDrawer({ fund, scored, plan, existing, keys, loading, onClose }: { 
           <Card title="NAV & moving averages" icon={ChartLine} right={<span className="text-xs text-muted">{range} <b className={isNum(view.ret) && view.ret >= 0 ? 'text-pos' : 'text-neg'}>{pct(view.ret, 1, true)}</b></span>}>
             <div className="mb-2 flex flex-wrap items-center gap-2">
               <Segmented options={ranges.map(r => r.id)} value={ranges.some(r => r.id === range) ? range : ranges[ranges.length - 1].id} onChange={setRange} />
-              <label className="flex items-center gap-1 text-xs text-ink2"><input type="checkbox" checked={show.d50} onChange={e => setShow(s => ({ ...s, d50: e.target.checked }))} className="accent-emerald-500" />50-DMA</label>
-              <label className="flex items-center gap-1 text-xs text-ink2"><input type="checkbox" checked={show.d200} onChange={e => setShow(s => ({ ...s, d200: e.target.checked }))} className="accent-emerald-500" />200-DMA</label>
+              <label className="flex items-center gap-1 text-xs text-ink2"><input type="checkbox" checked={show.d50} onChange={e => setShow(s => ({ ...s, d50: e.target.checked }))} className="accent-[#16AA60]" />50-DMA</label>
+              <label className="flex items-center gap-1 text-xs text-ink2"><input type="checkbox" checked={show.d200} onChange={e => setShow(s => ({ ...s, d200: e.target.checked }))} className="accent-[#16AA60]" />200-DMA</label>
             </div>
             {view.rows.length > 1 ? (
               <div className="h-60">
@@ -1891,14 +1891,14 @@ export default function App() {
   useEffect(() => { if (drawerCode) void ensureLive([drawerCode]); }, [drawerCode, ensureLive]);
   const dataDate = cacheInfo.newest || universe?.asOf || SAMPLE_NAV_DATE;
   const offline = !online || sync.state === 'offline';
-  const syncDot = sync.state === 'syncing' ? 'animate-pulse bg-sky-400' : sync.state === 'live' ? 'bg-emerald-400' : offline || sync.state === 'partial' ? 'bg-amber-400' : 'bg-slate-500';
+  const syncDot = sync.state === 'syncing' ? 'animate-pulse bg-sky-400' : sync.state === 'live' ? 'bg-[#2BD47A]' : offline || sync.state === 'partial' ? 'bg-amber-400' : 'bg-slate-500';
   const syncText = sync.state === 'syncing' ? `Syncing ${sync.done}/${sync.total}` : sync.state === 'live' ? `Live · ${fmtShort(dataDate)}` : sync.state === 'partial' ? `Partly live · ${fmtShort(dataDate)}`
     : offline ? `Offline · ${fmtShort(dataDate)}` : cacheInfo.newest ? `Saved · ${fmtShort(dataDate)}` : `Snapshot · ${fmtShort(dataDate)}`;
 
   return (
     <ChartCtx.Provider value={CHART[theme]}>
       <div className="min-h-screen bg-bg text-ink">
-        <header className="pt-safe sticky top-0 z-30 border-b border-white/5 bg-[#090D16] text-white">
+        <header className="pt-safe sticky top-0 z-30 border-b border-white/5 bg-[#1A1C20] text-white">
           <div className="mx-auto flex h-16 max-w-3xl items-center gap-3 px-4">
             <LogoTile className="h-10 w-10" />
             <div className="min-w-0 flex-1">
@@ -1906,7 +1906,7 @@ export default function App() {
               <button type="button" onClick={() => void runSync('manual')} aria-label="Sync NAVs now" className="flex max-w-full items-center gap-1.5 text-[11px] text-gray-400"><span className={cx('inline-block h-1.5 w-1.5 shrink-0 rounded-full', syncDot)} /><span className="truncate">{syncText}</span></button>
             </div>
             <div className="flex shrink-0 items-center gap-1 rounded-2xl border border-white/10 bg-card/5 p-1">
-              <button type="button" onClick={openWizard} aria-label="Goal & criteria" className="rounded-xl bg-emerald-500 p-2 text-[#042f24]"><Target size={18} aria-hidden="true" /></button>
+              <button type="button" onClick={openWizard} aria-label="Goal & criteria" className="rounded-xl bg-accent p-2 text-white"><Target size={18} aria-hidden="true" /></button>
               <button type="button" onClick={openSearch} aria-label="Search all funds" className="rounded-xl p-2 text-gray-300 active:bg-card/10"><Search size={18} aria-hidden="true" /></button>
             </div>
             <button type="button" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
@@ -1921,12 +1921,12 @@ export default function App() {
           {tab === 'data' && <DataTab funds={funds} uploads={uploads} setUploads={setUploads} sync={sync} onSync={() => void runSync('manual')} cacheInfo={cacheInfo} onClearCache={clearCache} customCodes={customSeeds.map(s => s.code)} onRemoveCustom={removeCustom} universe={universeInfo} />}
           <p className="mt-6 text-center text-[11px] text-faint">For personal research, not investment advice. Mutual fund investments are subject to market risks.</p>
         </main>
-        <nav className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-white/5 bg-[#090D16]" aria-label="Main">
+        <nav className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-white/5 bg-[#1A1C20]" aria-label="Main">
           <div className="mx-auto flex max-w-3xl">
             {TABS.map(t => (
               <button key={t.id} type="button" onClick={() => setTab(t.id)} aria-current={tab === t.id ? 'page' : undefined}
                 className={cx('flex flex-1 flex-col items-center gap-0.5 py-2.5 text-[11px] font-semibold', tab === t.id ? 'text-white' : 'text-gray-400')}>
-                <t.icon size={20} aria-hidden="true" className={tab === t.id ? 'text-emerald-400' : ''} />{t.label}
+                <t.icon size={20} aria-hidden="true" className={tab === t.id ? 'text-[#2BD47A]' : ''} />{t.label}
               </button>
             ))}
           </div>
@@ -1938,7 +1938,7 @@ export default function App() {
           return null;
         })}
         {drawerFund && <FundDrawer key={drawerFund.code} fund={drawerFund} scored={scoredMap[drawerFund.code]} plan={plan} existing={basket.existing} keys={basket.keys} loading={loadingCodes.includes(drawerFund.code)} onClose={popOverlay} />}
-        {toast && <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[60] flex justify-center px-4"><div className="rounded-full border border-white/10 bg-[#0B1220] px-4 py-2 text-sm text-white shadow-lg">{toast}</div></div>}
+        {toast && <div className="pointer-events-none fixed inset-x-0 bottom-24 z-[60] flex justify-center px-4"><div className="rounded-full border border-white/10 bg-[#26292E] px-4 py-2 text-sm text-white shadow-lg">{toast}</div></div>}
       </div>
     </ChartCtx.Provider>
   );
