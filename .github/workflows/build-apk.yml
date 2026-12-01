@@ -34,6 +34,9 @@ jobs:
           java-version: '17'
 
       - name: Install dependencies and build the web app
+        env:
+          # weekly rankings the app downloads on launch (published by the Fund universe data workflow)
+          VITE_UNIVERSE_URL: https://raw.githubusercontent.com/${{ github.repository_owner }}/mf-pulse-data/main/universe.json
         run: |
           # npm ci needs package-lock.json; until one is committed, fall back to npm install.
           if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi

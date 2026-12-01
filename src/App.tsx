@@ -8,7 +8,7 @@ import {
   Activity, ArrowDownRight, ArrowUpRight, Building2, Car, ChartLine, ChevronLeft, ChevronRight, CircleCheck, Clock,
   Database, ExternalLink, FileUp, Filter, Gauge, GitCompare, Globe, GraduationCap, House, IndianRupee, Landmark, Layers, LoaderCircle, Moon,
   Newspaper, Plus, Radar as RadarIcon, ReceiptIndianRupee, RefreshCw, Search, ShieldCheck, SlidersHorizontal, Sparkles, Sun, Sunset, Target,
-  Trash2, TrendingDown, TrendingUp, TriangleAlert, Umbrella, Wallet, X, Zap
+  Trash2, TrendingDown, TrendingUp, TriangleAlert, Trophy, Umbrella, Wallet, X, Zap
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import type { PluginListenerHandle } from '@capacitor/core';
@@ -20,14 +20,14 @@ import {
 import type { Category, FundSeed, HoldingRow, Metrics, Technicals, Trend, PolicyDef } from './sampleData';
 import {
   BENCH_LABEL, BUCKET_FROM_CODE, FIXED_RISK_GOALS, METRIC_KEYS, PILLAR_LABEL, blueprint, classifyScheme, clamp, computeLive, dayNum, debtDuration, explainQuality,
-  isLiquidLike, isNum, isoOf, kindFor, maxDD, mergeSmallSlots, normalizeAmc, qualityScores, shortName, sma, toDaily, unpackMetrics, unpackTech
+  isLiquidLike, isNum, isoOf, kindFor, maxDD, mergeSmallSlots, normalizeAmc, parseAmfiNavAll, qualityScores, shortName, sma, toDaily, unpackMetrics, unpackTech
 } from './engine';
 import type { GoalKey, NavPoint, PillarKey, Quality, RiskLevel, ScoreInput, SlotDef, UniverseFile } from './engine';
 
 /* =============================== types =============================== */
 type Plan = 'Direct' | 'Regular';
 type RiskProfile = RiskLevel;
-type TabId = 'home' | 'screener' | 'radar' | 'data';
+type TabId = 'home' | 'rank' | 'screener' | 'radar' | 'data';
 type Entry = 'Good to Deploy' | 'Stagger via STP/SIP';
 type Theme = 'dark' | 'light';
 type GoalId = GoalKey;
@@ -95,10 +95,16 @@ const MFAPI = 'https://api.mfapi.in';
 const STALE_MS = 6 * 3600 * 1000;
 const HISTORY_DAYS = 5 * 365 + 30;
 const TABS: Array<{ id: TabId; label: string; icon: typeof House }> = [
-  { id: 'home', label: 'Advisor', icon: Sparkles }, { id: 'screener', label: 'Screener', icon: Filter },
+  { id: 'home', label: 'Advisor', icon: Sparkles }, { id: 'rank', label: 'Rankings', icon: Trophy }, { id: 'screener', label: 'Screener', icon: Filter },
   { id: 'radar', label: 'Policy Radar', icon: RadarIcon }, { id: 'data', label: 'Holdings', icon: Layers }
 ];
-const KEY = { profile: 'mfpulse.v2.profile', cache: 'mfpulse.v2.navcache', custom: 'mfpulse.v2.custom', uploads: 'mfpulse.v2.uploads', ui: 'mfpulse.v2.ui', sync: 'mfpulse.v2.lastsync', theme: 'mfpulse.v2.theme' };
+const KEY = { profile: 'mfpulse.v2.profile', cache: 'mfpulse.v2.navcache', custom: 'mfpulse.v2.custom', uploads: 'mfpulse.v2.uploads', ui: 'mfpulse.v2.ui', sync: 'mfpulse.v2.lastsync', theme: 'mfpulse.v2.theme', latest: 'mfpulse.v2.latestnav', universe: 'mfpulse.v2.universe' };
+/** Every scheme's latest NAV, straight from AMFI (one small file covers all AMCs). */
+const AMFI_NAV_URL = 'https://portal.amfiindia.com/spages/NAVAll.txt';
+/** Weekly fund-ranking file, published by the "Fund universe data" workflow (set at build time; empty = use the bundled file only). */
+const REMOTE_UNIVERSE: string = import.meta.env.VITE_UNIVERSE_URL || '';
+/** code → [latest NAV, ISO date] */
+type LatestNav = Record<string, [number, string]>;
 /** Live NAV histories kept on the phone for funds outside the built-in set (oldest dropped first). */
 const MAX_EXTRA_HISTORIES = 60;
 
@@ -185,7 +191,7 @@ function holdingsFromUpload(u: Upload): { top: HoldingRow[]; sectors: Record<str
   return { top: [...equity].sort((a, b) => b.weight - a.weight).slice(0, 10), sectors };
 }
 const DEEP_KEYS = new Set<keyof Metrics>(['alpha', 'beta', 'roll3', 'roll3Min', 'rollHit', 'roll3Beat', 'upCap', 'downCap', 'ir', 'te', 'mdd5', 'recov', 'age']);
-function assembleFunds(seeds: FundSeed[], cache: NavCache, uploads: Uploads): Fund[] {
+function assembleFunds(seeds: FundSeed[], cache: NavCache, uploads: Uploads, latest: LatestNav = {}): Fund[] {
   const histOf = (seed: FundSeed): { h: NavPoint[]; src: Fund['histSource'] } => {
     const c = cache[seed.code];
     if (c && c.h) { const h = decodeCache(c.h); if (h.length > 20) return { h, src: 'live' }; }
@@ -209,9 +215,14 @@ function assembleFunds(seeds: FundSeed[], cache: NavCache, uploads: Uploads): Fu
     let holdings = seed.holdings, sectors = seed.sectors, holdingsSource: Fund['holdingsSource'] = seed.holdings.length ? 'factsheet' : 'none';
     if (up && up.rows.length) { const x = holdingsFromUpload(up); holdings = x.top; sectors = x.sectors; holdingsSource = 'upload'; }
     const lastP = h.length ? h[h.length - 1] : null, prevP = h.length > 1 ? h[h.length - 2] : null;
+    // AMFI's daily file gives every fund today's NAV, even ones whose full history isn't on the phone
+    const amfi = latest[seed.code], amfiDay = amfi ? dayNum(amfi[1]) : -1;
+    const refP: NavPoint | null = lastP ?? (seed.snapNav && seed.snapDate ? [dayNum(seed.snapDate), seed.snapNav] : null);
+    const useAmfi = !!amfi && (!refP || amfiDay > refP[0]);
+    const nav = useAmfi ? amfi[0] : lastP ? lastP[1] : seed.snapNav ?? null;
     return {
-      ...seed, holdings, sectors, hist: h, histSource: src, nav: lastP ? lastP[1] : seed.snapNav ?? null, navDate: lastP ? isoOf(lastP[0]) : seed.snapDate || null,
-      dayChange: lastP && prevP && lastP[0] - prevP[0] <= 4 ? lastP[1] / prevP[1] - 1 : null,
+      ...seed, holdings, sectors, hist: h, histSource: src, nav, navDate: useAmfi ? amfi[1] : lastP ? isoOf(lastP[0]) : seed.snapDate || null,
+      dayChange: useAmfi ? (refP && amfiDay - refP[0] <= 4 ? amfi[0] / refP[1] - 1 : null) : lastP && prevP && lastP[0] - prevP[0] <= 4 ? lastP[1] / prevP[1] - 1 : null,
       live, liveTech, metricsSource: usedLive >= 7 ? 'live' : usedLive > 0 ? 'mixed' : 'snapshot', holdingsSource, uploadMonth: up ? up.month : null
     };
   });
@@ -226,6 +237,14 @@ async function getJSON(url: string, timeoutMs = 15000): Promise<unknown> {
   ]);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
+}
+async function getText(url: string, timeoutMs = 30000): Promise<string> {
+  const res = await Promise.race([
+    fetch(url, { headers: { Accept: 'text/plain' } }),
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Request timed out')), timeoutMs))
+  ]);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
 }
 async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
   let last: unknown = null;
@@ -936,6 +955,78 @@ function HomeTab({ profile, basket, plan, onEdit, onOpen }: { profile: Profile; 
 /* =============================== screener =============================== */
 const PAGE = 40;
 const selectCls = 'min-w-0 rounded-xl border border-line bg-card2 px-2.5 py-2 text-xs font-semibold text-ink2 focus:outline-none focus:ring-2 focus:ring-accent';
+/* =============================== rankings by fund type =============================== */
+const RANK_TYPES: Array<[string, string, string]> = [
+  ['Large Cap', 'Large Cap', 'Equity'], ['Flexi Cap', 'Flexi, Multi, Focused & Value', 'Equity'], ['Mid Cap', 'Mid Cap', 'Equity'], ['Small Cap', 'Small Cap', 'Equity'], ['ELSS', 'ELSS (tax saver)', 'Equity'],
+  ['Hybrid|baf', 'Balanced Advantage', 'Hybrid'], ['Hybrid|aggressive-hybrid', 'Aggressive Hybrid', 'Hybrid'], ['Hybrid|multi-asset', 'Multi Asset', 'Hybrid'], ['Hybrid|equity-savings', 'Equity Savings', 'Hybrid'],
+  ['Hybrid|conservative-hybrid', 'Conservative Hybrid', 'Hybrid'], ['Hybrid|arbitrage', 'Arbitrage', 'Hybrid'],
+  ['Debt|overnight', 'Overnight', 'Debt'], ['Debt|liquid', 'Liquid', 'Debt'], ['Debt|money-market', 'Money Market', 'Debt'], ['Debt|ultra-short', 'Ultra Short', 'Debt'], ['Debt|low-duration', 'Low Duration', 'Debt'],
+  ['Debt|short-duration', 'Short Duration', 'Debt'], ['Debt|corporate-bond', 'Corporate Bond', 'Debt'], ['Debt|banking-psu', 'Banking & PSU', 'Debt'], ['Debt|gilt', 'Gilt', 'Debt'], ['Debt|dynamic-bond', 'Dynamic Bond', 'Debt'],
+  ['Debt|medium', 'Medium Duration', 'Debt'], ['Debt|credit-risk', 'Credit Risk', 'Debt'],
+  ['P|N50', 'Nifty 50 index', 'Index & Gold'], ['P|N100', 'Nifty 100 index', 'Index & Gold'], ['P|M150', 'Midcap 150 index', 'Index & Gold'], ['P|S250', 'Smallcap 250 index', 'Index & Gold'], ['P|N500', 'Nifty 500 index', 'Index & Gold'], ['P|gold', 'Gold', 'Index & Gold']
+];
+const RANK_FAMILIES = ['Equity', 'Hybrid', 'Debt', 'Index & Gold'];
+function MiniPillars({ q }: { q: Quality }) {
+  return (
+    <div className="flex h-1.5 w-full gap-px overflow-hidden rounded-full" aria-hidden="true">
+      {q.pillars.filter(p => p.v != null).map(p => <div key={p.k} className="relative h-full bg-line" style={{ flexGrow: p.w, flexBasis: 0 }}><div className="absolute inset-y-0 left-0" style={{ width: `${(p.v as number) * 100}%`, background: PILLAR_COLOR[p.k] }} /></div>)}
+    </div>
+  );
+}
+function RankingsTab({ scoredMap, universe, source, onOpen }: { scoredMap: Record<string, Scored>; universe: UniverseInfo | null; source: 'bundled' | 'weekly'; onOpen: (code: string) => void }) {
+  const [fam, setFam] = useState(() => store.get<{ fam?: string }>(KEY.ui, {}).fam || 'Equity');
+  const [type, setType] = useState('Large Cap');
+  const [all, setAll] = useState(false);
+  const groups = useMemo(() => {
+    const g = new Map<string, Scored[]>();
+    for (const s of Object.values(scoredMap)) {
+      if (!s.q.peers || /\betf\b/i.test(s.fund.sub) || !hasTrackRecord(s.fund)) continue;
+      const a = g.get(s.q.peerKey); if (a) a.push(s); else g.set(s.q.peerKey, [s]);
+    }
+    for (const a of g.values()) a.sort((x, y) => y.quality - x.quality);
+    return g;
+  }, [scoredMap]);
+  const types = RANK_TYPES.filter(t => t[2] === fam && (groups.get(t[0])?.length ?? 0) > 0);
+  const cur = types.some(t => t[0] === type) ? type : types[0]?.[0] ?? '';
+  const rows = groups.get(cur) ?? [];
+  const shown = all ? rows : rows.slice(0, 20);
+  const pickFam = (f: string) => { setFam(f); setAll(false); store.set(KEY.ui, { ...store.get<Record<string, unknown>>(KEY.ui, {}), fam: f }); };
+  return (
+    <div className="space-y-4">
+      <Card title="Fund rankings by type" icon={Trophy}>
+        <p className="text-xs text-muted">Every fund is scored against its own type on consistency, risk-adjusted return, downside protection, returns, cost and size (index funds on tracking and cost). Live NAVs update on every sync; the rankings refresh weekly.</p>
+        {universe && <p className="mt-1 text-xs text-ink2">Ranking data: NAVs to <b>{fmtDate(universe.asOf)}</b> · {source === 'weekly' ? 'weekly update' : 'built into this app'} {fmtDate(universe.builtAt)}</p>}
+        <div className="mt-3 flex flex-wrap gap-1.5">{RANK_FAMILIES.map(f => <Chip key={f} active={fam === f} onClick={() => pickFam(f)}>{f}</Chip>)}</div>
+        <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1">{types.map(t => <Chip key={t[0]} active={cur === t[0]} onClick={() => { setType(t[0]); setAll(false); }}>{t[1]} <span className="text-faint">{groups.get(t[0])?.length}</span></Chip>)}</div>
+      </Card>
+      {rows.length ? (
+        <div className="space-y-2">
+          {shown.map((s, i) => {
+            const f = s.fund, m = f.live, st = s.q.style;
+            const facts = st === 'passive' ? [['Tracking err', pct(m.te, 2)], ['3Y', pct(m.cagr3)], ['Exp', isNum(f.er) ? `${num(f.er)}%` : '—']]
+              : st === 'debt' ? [['1Y', pct(m.cagr1)], ['3Y', pct(m.cagr3)], ['Vol', pct(m.sd)], ['Exp', isNum(f.er) ? `${num(f.er)}%` : '—']]
+                : [['Roll 3Y', pct(m.roll3)], ['5Y', pct(m.cagr5)], ['Down cap', pct(m.downCap, 0)], ['Exp', isNum(f.er) ? `${num(f.er)}%` : '—']];
+            return (
+              <button key={f.code} type="button" onClick={() => onOpen(f.code)} className="block w-full rounded-2xl border border-line bg-card p-3 text-left active:bg-card2">
+                <div className="flex items-start gap-3">
+                  <span className={cx('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-sm font-bold', i < 3 ? 'bg-accent text-accent-ink' : 'bg-card2 text-ink2')}>{i + 1}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-bold text-ink">{f.short}</div>
+                    <div className="truncate text-xs text-muted">{f.amc}{isNum(f.aum) ? ` · ₹${Math.round(f.aum).toLocaleString('en-IN')} Cr` : ''}{s.q.flags.includes('young') ? ' · under 3 yrs' : ''}{s.q.flags.includes('small') ? ' · small fund' : ''}</div>
+                  </div>
+                  <div className="text-right"><div className="text-lg font-bold tabular-nums text-accent-text">{s.quality.toFixed(0)}</div><div className="text-[10px] text-faint">/100</div></div>
+                </div>
+                <div className="mt-2"><MiniPillars q={s.q} /></div>
+                <div className="mt-2 grid grid-cols-4 gap-1 text-[11px]">{facts.map(([l, v]) => <div key={l}><div className="text-faint">{l}</div><div className="font-semibold tabular-nums text-ink">{v}</div></div>)}</div>
+              </button>
+            );
+          })}
+          {rows.length > 20 && <button type="button" onClick={() => setAll(!all)} className="w-full rounded-2xl border border-line py-3 text-sm font-semibold text-accent-text">{all ? 'Show top 20' : `Show all ${rows.length}`}</button>}
+        </div>
+      ) : <Empty>No ranked funds of this type yet.</Empty>}
+    </div>
+  );
+}
 function ScreenerTab({ funds, scoredMap, plan, setPlan, compare, setCompare, onOpen, onCompare, onAdd, focusKey, asOf }: {
   funds: Fund[]; scoredMap: Record<string, Scored>; plan: Plan; setPlan: (p: Plan) => void; compare: string[]; setCompare: (c: string[]) => void;
   onOpen: (code: string) => void; onCompare: () => void; onAdd: () => void; focusKey: number; asOf: string | null;
@@ -1499,6 +1590,8 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(() => (store.get<string>(KEY.theme, 'dark') === 'light' ? 'light' : 'dark'));
   const [customSeeds, setCustomSeeds] = useState<FundSeed[]>(() => store.get<FundSeed[]>(KEY.custom, []));
   const [navCache, setNavCache] = useState<NavCache>(() => store.get<NavCache>(KEY.cache, {}));
+  const [latestNav, setLatestNav] = useState<LatestNav>(() => store.get<LatestNav>(KEY.latest, {}));
+  const [universeSource, setUniverseSource] = useState<'bundled' | 'weekly'>('bundled');
   const [uploads, setUploadsState] = useState<Uploads>(() => store.get<Uploads>(KEY.uploads, {}));
   const [universe, setUniverse] = useState<UniverseFile | null>(null);
   const [universeState, setUniverseState] = useState<'loading' | 'ready' | 'missing'>('loading');
@@ -1529,11 +1622,20 @@ export default function App() {
     store.set(KEY.theme, theme);
   }, [theme]);
   useEffect(() => {
-    let cancelled = false;
+    let cancelled = false, best: UniverseFile | null = null;
+    const valid = (u: unknown): u is UniverseFile => !!u && Array.isArray((u as UniverseFile).rows) && (u as UniverseFile).rows.length > 0;
+    const offer = (u: unknown, from: 'bundled' | 'weekly') => {
+      if (cancelled || !valid(u) || (best && String(u.builtAt) <= String(best.builtAt))) return false;
+      best = u; setUniverse(u); setUniverseSource(from); setUniverseState('ready'); return true;
+    };
+    offer(store.get<UniverseFile | null>(KEY.universe, null), 'weekly');
     fetch('./universe.json')
       .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then((u: UniverseFile) => { if (cancelled) return; if (u && Array.isArray(u.rows) && u.rows.length) { setUniverse(u); setUniverseState('ready'); } else setUniverseState('missing'); })
-      .catch(() => { if (!cancelled) setUniverseState('missing'); });
+      .then(u => { offer(u, 'bundled'); })
+      .catch(() => undefined)
+      .finally(() => { if (!cancelled && !best) setUniverseState('missing'); });
+    // weekly ranking update: newer than what the APK shipped with → use it and keep it for offline use
+    if (REMOTE_UNIVERSE) getJSON(`${REMOTE_UNIVERSE}?t=${Math.floor(Date.now() / 36e5)}`, 45000).then(u => { if (offer(u, 'weekly')) store.set(KEY.universe, u); }).catch(() => undefined);
     return () => { cancelled = true; };
   }, []);
 
@@ -1547,7 +1649,7 @@ export default function App() {
     });
     return [...builtin, ...custom, ...(universe ? seedsFromUniverse(universe, skip) : [])];
   }, [customSeeds, universe]);
-  const funds = useMemo(() => assembleFunds(seeds, navCache, uploads), [seeds, navCache, uploads]);
+  const funds = useMemo(() => assembleFunds(seeds, navCache, uploads, latestNav), [seeds, navCache, uploads, latestNav]);
   const basket = useMemo(() => buildBasket(funds, profile, plan), [funds, profile, plan]);
   const scoredMap = useMemo(() => Object.fromEntries(basket.scored.map(s => [s.fund.code, s])) as Record<string, Scored>, [basket]);
   const cacheInfo = useMemo(() => {
@@ -1611,7 +1713,13 @@ export default function App() {
     const nameOf = (c: string) => seeds.find(x => x.code === c)?.short || c;
     setSync(s => ({ ...s, state: 'syncing', done: 0, total: codes.length, message: '' }));
     const today = todayDay(), next: NavCache = { ...cacheRef.current }, failed: string[] = [];
-    let ok = 0;
+    let ok = 0, latestCount = 0;
+    try {
+      const wanted = new Set(seeds.map(x => x.code)), map: LatestNav = {};
+      for (const e of parseAmfiNavAll(await withRetry(() => getText(AMFI_NAV_URL), 2))) if (e.nav != null && e.date && wanted.has(e.code)) map[e.code] = [e.nav, e.date];
+      latestCount = Object.keys(map).length;
+      if (latestCount) { setLatestNav(map); store.set(KEY.latest, map); }
+    } catch { /* keeps the last saved NAVs */ }
     await runPool(codes, 4, async code => {
       const prev = next[code];
       const prevPts = prev && prev.h ? decodeCache(prev.h) : [];
@@ -1628,14 +1736,14 @@ export default function App() {
     cacheRef.current = pruned;
     setNavCache(pruned);
     const now = new Date().toISOString();
-    if (ok > 0) store.set(KEY.sync, now);
+    if (ok > 0 || latestCount > 0) store.set(KEY.sync, now);
     const names = failed.slice(0, 4).map(nameOf).join(', ') + (failed.length > 4 ? ` and ${failed.length - 4} more` : '');
     setSync(s => ({
-      ...s, done: s.total, lastSync: ok > 0 ? now : s.lastSync,
-      state: ok === 0 ? 'offline' : failed.length ? 'partial' : 'live',
-      message: ok === 0 ? 'Could not reach MFapi.in – showing the last saved NAVs.' : failed.length ? `Updated ${ok} funds; kept saved data for ${names}.` : `Updated all ${ok} funds.${saved ? '' : ' Phone storage is full, so history was not saved.'}`
+      ...s, done: s.total, lastSync: ok > 0 || latestCount > 0 ? now : s.lastSync,
+      state: ok === 0 && !latestCount ? 'offline' : failed.length || !latestCount ? 'partial' : 'live',
+      message: (latestCount ? `Today's NAV for ${latestCount.toLocaleString('en-IN')} funds from AMFI. ` : 'AMFI daily NAV file unavailable. ') + (ok === 0 ? 'Could not reach MFapi.in for histories – showing the last saved ones.' : failed.length ? `Histories updated for ${ok} funds; kept saved data for ${names}.` : `Histories updated for all ${ok} funds.${saved ? '' : ' Phone storage is full, so history was not saved.'}`)
     }));
-    if (reason === 'manual') showToast(ok === 0 ? 'Sync failed – using saved NAVs' : 'NAVs updated');
+    if (reason === 'manual') showToast(ok === 0 && !latestCount ? 'Sync failed – using saved NAVs' : 'NAVs updated');
     syncing.current = false;
   }, [seeds, customSeeds, showToast]);
 
@@ -1758,6 +1866,7 @@ export default function App() {
         </header>
         <main className="mx-auto max-w-3xl px-4 pb-32 pt-4">
           {tab === 'home' && <HomeTab profile={profile} basket={basket} plan={plan} onEdit={openWizard} onOpen={openFund} />}
+          {tab === 'rank' && <RankingsTab scoredMap={scoredMap} universe={universeInfo} source={universeSource} onOpen={openFund} />}
           {tab === 'screener' && <ScreenerTab funds={funds} scoredMap={scoredMap} plan={plan} setPlan={setPlan} compare={compare.filter(c => funds.some(f => f.code === c))} setCompare={setCompare} onOpen={openFund} onCompare={() => pushOverlay({ type: 'compare' })} onAdd={() => pushOverlay({ type: 'addFund' })} focusKey={searchKey} asOf={universe ? universe.asOf : null} />}
           {tab === 'radar' && <RadarTab funds={funds} profile={profile} setPolicies={p => setProfile({ ...profile, policies: p })} onOpen={openFund} />}
           {tab === 'data' && <DataTab funds={funds} uploads={uploads} setUploads={setUploads} sync={sync} onSync={() => void runSync('manual')} cacheInfo={cacheInfo} onClearCache={clearCache} customCodes={customSeeds.map(s => s.code)} onRemoveCustom={removeCustom} universe={universeInfo} />}
