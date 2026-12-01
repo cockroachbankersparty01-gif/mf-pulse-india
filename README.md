@@ -65,8 +65,13 @@ Each build is also published under the repository's **Releases** as `MF-Pulse-In
 - **Capacitor 6 is pinned on purpose.** Capacitor 7 and 8 need JDK 21, and this project builds with Java 17 (Temurin).
 - **Fund universe.** `scripts/build-universe.mjs` runs during the build: it downloads AMFI's `NAVAll.txt`, fetches each scheme's NAV history from MFapi.in and computes its metrics with `src/engine.ts` (the same code the app uses), writing `public/universe.json`. It adds about 6 minutes and never fails the build: without network access the APK ships with the 18 built-in funds. The **Fund universe data** workflow runs the same step on its own.
 - **`android/` is generated in CI** by `npx cap add android` when it is not committed. `scripts/patch-android.mjs` then applies the settings above; it is safe to run repeatedly.
-- **Signing.** `android-assets/debug.keystore` is a debug-only key (password `android`). The patch script points debug builds at it, so every CI build is signed the same way and updates install in place. Keep the repository private. Delete that file if you would rather have a fresh key on each build.
+- **Signing.** `android-assets/debug.keystore` is a debug-only key (password `android`). The patch script points debug builds at it, so every CI build is signed the same way and updates install in place. The repository is public, so this key is too: only install APKs from this repository's own Releases. Delete that file if you would rather have a fresh key on each build (then uninstall the old app once).
 - **Lockfile.** The workflow runs `npm ci` once `package-lock.json` exists, and `npm install` until then. To pin exact versions, run `npm install` locally and commit `package-lock.json`.
+
+## Live NAVs and weekly rankings
+
+- **Live NAVs.** Every sync downloads AMFI's daily `NAVAll.txt`, so all ~1,800 funds show today's NAV; full histories for charts come from MFapi.in for your picks and the funds you open.
+- **Weekly rankings.** The **Fund universe data** workflow runs every Saturday 06:00 IST, rebuilds the analysis of every scheme (7 years of NAVs, category benchmarks, expense ratio, AUM) and publishes `universe.json` on the `data` branch. The app downloads it on launch and keeps it for offline use, so rankings refresh without reinstalling. Run the workflow from the Actions tab to refresh it any time.
 
 ## Monthly holdings files
 

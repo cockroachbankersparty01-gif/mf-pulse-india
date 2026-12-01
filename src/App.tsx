@@ -101,7 +101,7 @@ const TABS: Array<{ id: TabId; label: string; icon: typeof House }> = [
 const KEY = { profile: 'mfpulse.v2.profile', cache: 'mfpulse.v2.navcache', custom: 'mfpulse.v2.custom', uploads: 'mfpulse.v2.uploads', ui: 'mfpulse.v2.ui', sync: 'mfpulse.v2.lastsync', theme: 'mfpulse.v2.theme', latest: 'mfpulse.v2.latestnav', universe: 'mfpulse.v2.universe' };
 /** Every scheme's latest NAV, straight from AMFI (one small file covers all AMCs). */
 const AMFI_NAV_URL = 'https://portal.amfiindia.com/spages/NAVAll.txt';
-/** Weekly fund-ranking file, published by the "Fund universe data" workflow (set at build time; empty = use the bundled file only). */
+/** Weekly fund-ranking file on this repository's data branch, published by the "Fund universe data" workflow (set at build time; empty = bundled file only). */
 const REMOTE_UNIVERSE: string = import.meta.env.VITE_UNIVERSE_URL || '';
 /** code → [latest NAV, ISO date] */
 type LatestNav = Record<string, [number, string]>;

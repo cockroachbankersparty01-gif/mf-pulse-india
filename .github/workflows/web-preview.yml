@@ -4,7 +4,7 @@ name: Web preview
 # so a change can be checked in a browser before it ships to the phone.
 on:
   push:
-    branches-ignore: [main]
+    branches-ignore: [main, data]
   workflow_dispatch:
 
 jobs:

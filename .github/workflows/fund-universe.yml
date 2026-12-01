@@ -4,10 +4,9 @@ name: Fund universe data
 # category benchmarks, expense ratio, AUM) every Saturday morning IST, after Friday's NAVs are out.
 #
 # Where the result goes:
-#  - always: the "fund-universe" pre-release of this repository;
-#  - if the DATA_REPO_TOKEN secret is set: universe.json in the PUBLIC repository <owner>/mf-pulse-data,
-#    which the app downloads on launch, so rankings refresh without reinstalling;
-#  - otherwise (scheduled runs only): a new APK build, which bundles the fresh rankings.
+#  - the "data" branch of this (public) repository, as universe.json – the app downloads it on launch,
+#    so rankings refresh without reinstalling. The branch is replaced each week, so it stays tiny;
+#  - the "fund-universe" pre-release, as a downloadable copy.
 on:
   schedule:
     - cron: '30 0 * * 6'   # Saturday 06:00 IST
@@ -15,15 +14,12 @@ on:
 
 permissions:
   contents: write
-  actions: write
 
 jobs:
   universe:
     name: Build universe.json
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    env:
-      DATA_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -52,22 +48,15 @@ jobs:
               --notes "Every AMC's open-ended Direct Growth schemes with metrics, built by scripts/build-universe.mjs."
           fi
 
-      - name: Publish to the public data repository (in-app weekly update)
-        if: env.DATA_TOKEN != ''
-        run: |
-          repo="${{ github.repository_owner }}/mf-pulse-data"
-          git clone --depth 1 "https://x-access-token:${DATA_TOKEN}@github.com/${repo}.git" data 2>/dev/null || { mkdir data && git -C data init -q && git -C data remote add origin "https://x-access-token:${DATA_TOKEN}@github.com/${repo}.git"; }
-          cp public/universe.json data/universe.json
-          cd data
-          git config user.name "mf-pulse-bot"
-          git config user.email "actions@users.noreply.github.com"
-          git add universe.json
-          git commit -q -m "Weekly fund ranking $(date -u +%F)" || { echo "No change"; exit 0; }
-          git push -q origin HEAD:main
-          echo "::notice::Published universe.json to ${repo}"
-
-      - name: No data repository yet – ship the fresh rankings in a new APK instead
-        if: env.DATA_TOKEN == '' && github.event_name == 'schedule'
+      - name: Publish on the data branch (in-app weekly update)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run build-apk.yml --ref "${{ github.event.repository.default_branch }}"
+        run: |
+          mkdir -p /tmp/data && cp public/universe.json /tmp/data/universe.json
+          cd /tmp/data
+          printf '# MF Pulse India – weekly fund ranking data\n\nBuilt by the Fund universe data workflow; replaced every week.\n' > README.md
+          git init -q && git checkout -q -b data
+          git config user.name "mf-pulse-bot" && git config user.email "actions@users.noreply.github.com"
+          git add . && git commit -q -m "Weekly fund ranking $(date -u +%F)"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:data
+          echo "::notice::Published universe.json to the data branch"
