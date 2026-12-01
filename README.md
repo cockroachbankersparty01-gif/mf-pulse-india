@@ -1,4 +1,6 @@
-# MF Pulse India – Android app
+# MF Nivesh Mitra – Android app
+
+(Repository and package id keep the earlier name *mf-pulse-india* / `com.personal.mfpulse`, so updates install over the existing app.)
 
 Personal Indian mutual fund advisor packaged as an Android app with Vite, React, TypeScript, Tailwind CSS, Lucide icons, Recharts and Capacitor 6. GitHub Actions builds a debug APK on every push to `main`, so you don't need Android Studio.
 
@@ -46,7 +48,7 @@ Personal Indian mutual fund advisor packaged as an Android app with Vite, React,
 
 Every later push to `main` produces a new APK that installs over the old one and keeps your data.
 
-Each build is also published under the repository's **Releases** as `MF-Pulse-India.apk`, so you can skip the zip: bookmark `https://github.com/<your-username>/mf-pulse-india/releases/latest/download/MF-Pulse-India.apk` on your phone (on a private repository, sign in to GitHub in the browser first).
+Each build is also published under the repository's **Releases** as `MF-Nivesh-Mitra.apk`, so you can skip the zip: bookmark `https://github.com/<your-username>/mf-pulse-india/releases/latest/download/MF-Nivesh-Mitra.apk` on your phone (on a private repository, sign in to GitHub in the browser first).
 
 ## How the Android packaging works
 

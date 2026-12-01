@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.personal.mfpulse',
-  appName: 'MF Pulse India',
+  appName: 'MF Nivesh Mitra',
   webDir: 'dist',
   // WebView background while the bundle loads – matches the status bar and splash.
   backgroundColor: '#090D16',

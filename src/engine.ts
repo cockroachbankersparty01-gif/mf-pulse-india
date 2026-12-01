@@ -1,5 +1,5 @@
 /**
- * MF Pulse India – shared analysis engine.
+ * MF Nivesh Mitra – shared analysis engine.
  * Pure functions only (no React, no browser APIs), so the same code runs in the app and in
  * scripts/build-universe.mjs, which pre-computes metrics for every AMC's schemes during the CI build.
  */

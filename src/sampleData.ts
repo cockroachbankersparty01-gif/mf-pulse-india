@@ -1,4 +1,4 @@
-/* Built-in data for MF Pulse India.
+/* Built-in data for MF Nivesh Mitra.
  * Real NAVs (AMFI via mfapi.in) from Nov 2024 to 27 Nov 2026 – weekly to Jun 2026, daily after – used until the
  * first live sync and whenever the phone is offline. Factsheet fields (AUM, expense ratio, riskometer, holdings,
  * sector and market-cap mix) are from INDmoney and Groww fund pages, Nov 2026. Sector weights map each fund's

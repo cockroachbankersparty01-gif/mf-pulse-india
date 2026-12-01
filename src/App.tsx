@@ -23,6 +23,7 @@ import {
   fundVerdict, isLiquidLike, isNum, isoOf, kindFor, maxDD, mergeSmallSlots, normalizeAmc, parseAmfiNavAll, qualityScores, shortName, sma, toDaily, unpackMetrics, unpackTech
 } from './engine';
 import type { GoalKey, NavPoint, PillarKey, Quality, RiskLevel, ScoreInput, SlotDef, UniverseFile } from './engine';
+import logoMark from './assets/logo-mark.png';
 
 /* =============================== types =============================== */
 type Plan = 'Direct' | 'Regular';
@@ -700,7 +701,7 @@ function VerdictCard({ s, plan, compact }: { s: Scored; plan: Plan; compact?: bo
         <ScoreGauge value={v.quality} label="Long-term quality" color={color} />
         <ScoreGauge value={v.timing} label="Entry timing now" color={v.timing == null ? color : v.timing >= 60 ? TONE_COLOR.pos : v.timing >= 40 ? TONE_COLOR.neutral : TONE_COLOR.warn} />
       </div>
-      <div className="mt-3 text-xs text-muted">MF Pulse verdict</div>
+      <div className="mt-3 text-xs text-muted">Nivesh Mitra verdict</div>
       <h3 className="mt-0.5 text-xl font-extrabold leading-tight text-ink">{v.title}</h3>
       {v.note && <p className="mt-1 text-xs text-muted">{v.note}</p>}
       <ul className="mt-2 space-y-1.5 text-sm text-ink2">{v.bullets.map(b => <li key={b} className="flex gap-2"><span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: color }} />{b}</li>)}</ul>
@@ -766,16 +767,18 @@ function ChartTip({ active, payload, label, fmt, labelFmt }: { active?: boolean;
   );
 }
 const Empty = ({ children }: { children: ReactNode }) => <div className="py-8 text-center text-sm text-muted">{children}</div>;
-/** Logo tile + "MF Pulse · INDIA" wordmark, as in the app header. */
+/** The MF Nivesh Mitra mark on its charcoal tile. */
+function LogoTile({ className }: { className?: string }) {
+  return <div className={cx('flex shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#3c3f44] to-[#202328] p-1.5 shadow-lg shadow-black/30', className)}><img src={logoMark} alt="" className="h-full w-full object-contain" /></div>;
+}
+/** Logo tile + "MF Nivesh Mitra" wordmark, as in the app header. */
 function Brand({ size = 'md' }: { size?: 'md' | 'sm' }) {
   return (
     <div className="flex min-w-0 items-center gap-3">
-      <div className={cx('flex shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-300 to-emerald-500 text-[#042f24] shadow-lg shadow-emerald-500/20', size === 'md' ? 'h-11 w-11' : 'h-9 w-9')}>
-        <TrendingUp size={size === 'md' ? 22 : 18} strokeWidth={2.6} aria-hidden="true" />
-      </div>
-      <div className="flex min-w-0 items-center gap-2">
-        <span className={cx('truncate font-extrabold tracking-tight text-white', size === 'md' ? 'text-xl' : 'text-lg')}>MF Pulse</span>
-        <span className="rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2 py-px text-[10px] font-bold tracking-widest text-emerald-300">INDIA</span>
+      <LogoTile className={size === 'md' ? 'h-11 w-11' : 'h-9 w-9'} />
+      <div className="min-w-0 leading-none">
+        <div className="text-[10px] font-bold tracking-[0.2em] text-emerald-300">MF</div>
+        <div className={cx('truncate font-extrabold tracking-tight text-white', size === 'md' ? 'text-xl' : 'text-lg')}>Nivesh Mitra</div>
       </div>
     </div>
   );
@@ -1897,9 +1900,9 @@ export default function App() {
       <div className="min-h-screen bg-bg text-ink">
         <header className="pt-safe sticky top-0 z-30 border-b border-white/5 bg-[#090D16] text-white">
           <div className="mx-auto flex h-16 max-w-3xl items-center gap-3 px-4">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-300 to-emerald-500 text-[#042f24] shadow-lg shadow-emerald-500/20"><TrendingUp size={20} strokeWidth={2.6} aria-hidden="true" /></div>
+            <LogoTile className="h-10 w-10" />
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2"><span className="truncate text-lg font-extrabold leading-tight tracking-tight">MF Pulse</span><span className="rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2 py-px text-[10px] font-bold tracking-widest text-emerald-300">INDIA</span></div>
+              <div className="truncate text-lg font-extrabold leading-tight tracking-tight">MF Nivesh Mitra</div>
               <button type="button" onClick={() => void runSync('manual')} aria-label="Sync NAVs now" className="flex max-w-full items-center gap-1.5 text-[11px] text-gray-400"><span className={cx('inline-block h-1.5 w-1.5 shrink-0 rounded-full', syncDot)} /><span className="truncate">{syncText}</span></button>
             </div>
             <div className="flex shrink-0 items-center gap-1 rounded-2xl border border-white/10 bg-card/5 p-1">

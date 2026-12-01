@@ -51,7 +51,7 @@ jobs:
       - name: Sync web assets and plugins into Android
         run: npx cap sync android
 
-      - name: Apply MF Pulse India Android settings
+      - name: Apply MF Nivesh Mitra Android settings
         run: node scripts/patch-android.mjs
 
       - name: Check the fixed debug signing key
@@ -79,9 +79,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk MF-Pulse-India.apk
-          gh release create "build-${{ github.run_number }}" MF-Pulse-India.apk \
+          cp android/app/build/outputs/apk/debug/app-debug.apk MF-Nivesh-Mitra.apk
+          gh release create "build-${{ github.run_number }}" MF-Nivesh-Mitra.apk \
             --target "${{ github.sha }}" \
-            --title "MF Pulse India – build ${{ github.run_number }}" \
+            --title "MF Nivesh Mitra – build ${{ github.run_number }}" \
             --notes "Debug APK built from ${{ github.sha }}. Install it over the previous build to keep your data." \
             --latest

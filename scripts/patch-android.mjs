@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Applies MF Pulse India's Android settings to the Capacitor project in ./android.
+ * Applies MF Nivesh Mitra's Android settings to the Capacitor project in ./android.
  * Run after `npx cap add android` / `npx cap sync android`. Safe to run repeatedly:
  * every step checks whether its change is already in place.
  *
