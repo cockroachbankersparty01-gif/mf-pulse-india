@@ -4,7 +4,7 @@
 
 /* Theme tokens (RGB channels) used by tailwind.config.js: light by default, dark under html.dark */
 :root {
-  --bg: 245 246 248;
+  --bg: 255 255 255;
   --card: 255 255 255;
   --card2: 247 248 250;
   --line: 225 228 233;
