@@ -830,7 +830,7 @@ function Wizard({ profile, onSave, onClose }: { profile: Profile; funds: Fund[];
     onSave({
       ...profile, goal: goalId, horizon: fixedYears ? goal.horizon : years, risk: fixedRisk ? goal.risk ?? risk : risk,
       sip: mode === 'sip' ? amount : 0, lumpsum: mode === 'lump' ? amount : 0,
-      target: 0, maxDD: 0, maxEr: 2.5, amcs: [], done: true
+      target: 0, maxDD: 0, maxEr: 2.5, amcs: [], existing: [], done: true
     });
   };
   const btn = (sel: boolean) => cx('rounded-2xl border text-left transition-colors', sel ? 'border-accent bg-accent/10 ring-1 ring-accent' : 'border-line bg-card2 active:bg-line');
